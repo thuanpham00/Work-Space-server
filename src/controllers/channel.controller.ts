@@ -2,6 +2,7 @@
 import { Response } from 'express'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
+import { ChannelMemberRole } from '~/constants/enum'
 import { getUploadedFile } from '~/middlewares/upload.middlewares'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import { Channel, ChannelRequestItem } from '~/models/responses/channel.response'
@@ -18,7 +19,7 @@ import { io } from '~/socket/socket'
 import { Attachment } from '~/models/responses/attachment.response'
 import { InviteLinkData } from '~/models/responses/workspace.response'
 import { FriendToInviteChannel } from '~/models/responses/friend.responses'
-import { InviteUserBody } from '~/models/schemas/user.schemas'
+import { InviteUserBody, UpdateChannelMemberRoleBody } from '~/models/schemas/user.schemas'
 import {
   notifyChannelInviteAccepted,
   notifyChannelInviteRejected,
@@ -104,7 +105,8 @@ export const updateChannelNicknameController = async (req: AuthenticatedRequest,
 }
 
 export const createChannelController = async (req: AuthenticatedRequest, res: Response) => {
-  const channel = await channelServices.createChannel(req.body as CreateChannelBody)
+  const { user_id } = req.decode_authorization as TokenPayload
+  const channel = await channelServices.createChannel(req.body as CreateChannelBody, BigInt(user_id))
 
   const response: ApiResponse<{ channel: Channel }> = {
     message: 'Tạo channel thành công',
@@ -513,6 +515,26 @@ export const approveJoinRequestController = async (req: AuthenticatedRequest, re
     status: string
   }> = {
     message: 'Duyệt yêu cầu tham gia channel thành công',
+    data: result
+  }
+
+  res.json(response)
+}
+
+export const updateChannelMemberRoleController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, userId } = req.params as { channelId: string; userId: string }
+  const { role } = req.body as UpdateChannelMemberRoleBody
+  const { user_id: actorId } = req.decode_authorization as TokenPayload
+
+  const result = await channelServices.updateChannelMemberRole(
+    BigInt(channelId),
+    BigInt(userId),
+    role as ChannelMemberRole,
+    BigInt(actorId)
+  )
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Cập nhật vai trò thành viên channel thành công',
     data: result
   }
 

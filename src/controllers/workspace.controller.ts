@@ -2,6 +2,7 @@ import { Response } from 'express'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { Workspace } from '~/models/responses/workspace.response'
+import { UpdateChannelCreationPolicyBody } from '~/models/schemas/workspace.schema'
 import workspaceServices from '~/services/workspace.services'
 
 export const getWorkspaceUserController = async (req: AuthenticatedRequest, res: Response) => {
@@ -30,6 +31,22 @@ export const getWorkspaceDetailController = async (req: AuthenticatedRequest, re
     message: 'Lấy chi tiết workspace thành công',
     data: {
       workspace: workspaces
+    }
+  }
+
+  res.json(response)
+}
+
+export const updateChannelCreationPolicyController = async (req: AuthenticatedRequest, res: Response) => {
+  const { workspaceId } = req.params as { workspaceId: string }
+  const { policy } = req.body as UpdateChannelCreationPolicyBody
+
+  const workspace = await workspaceServices.updateChannelCreationPolicy(BigInt(workspaceId), policy)
+
+  const response: ApiResponse<{ workspace: Workspace | null }> = {
+    message: 'Cập nhật chính sách tạo channel thành công',
+    data: {
+      workspace
     }
   }
 

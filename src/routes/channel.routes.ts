@@ -20,6 +20,7 @@ import {
   revokeInviteController,
   revokeInviteLinkController,
   updateChannelController,
+  updateChannelMemberRoleController,
   updateChannelNicknameController,
   updateChannelSettingsController,
   uploadFileMessageController
@@ -27,7 +28,12 @@ import {
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
 import { asyncHandler, validate, validateParams, validateQuery } from '~/middlewares/errorHandler.middlewares'
 import { queryBase } from '~/models/schemas/query.schema'
-import { channelIdAndUserIdParamSchema, channelIdSchema, inviteUserBodySchema } from '~/models/schemas/user.schemas'
+import {
+  channelIdAndUserIdParamSchema,
+  channelIdSchema,
+  inviteUserBodySchema,
+  updateChannelMemberRoleSchema
+} from '~/models/schemas/user.schemas'
 import {
   createChannelSchema,
   updateChannelConfigSchema,
@@ -37,7 +43,11 @@ import {
 import { createInviteLinkSchema } from '~/models/schemas/workspace.schema'
 import { uploadMessageMiddleware } from '~/middlewares/upload.middlewares'
 import {
-  channelAdminValidator,
+  canApproveRequestsValidator,
+  canCreateChannelValidator,
+  canManageMembersValidator,
+  channelMemberValidator,
+  channelOwnerValidator,
   checkChannelExistAndUserIsMember,
   checkChannelExistOnly
 } from '~/middlewares/channel.middlewares'
@@ -84,39 +94,47 @@ router.get(
   asyncHandler(getChannelAttachmentsController)
 )
 
-// Lấy danh sách lời mời + yêu cầu tham gia channel (chỉ OWNER/ADMIN của workspace)
+// Lấy danh sách lời mời + yêu cầu tham gia channel (chỉ OWNER/ADMIN của channel)
 router.get(
   '/:channelId/requests',
   accessTokenValidator,
   validateParams(channelIdSchema),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canApproveRequestsValidator,
   asyncHandler(getChannelRequestsController)
 )
 
 // lấy danh sách bạn bè để mời vào channel (đã loại trừ member hiện tại)
+// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
 router.get(
   '/:channelId/invite-friends',
   accessTokenValidator,
   validateParams(channelIdSchema),
   validateQuery(queryBase),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canManageMembersValidator,
   asyncHandler(getFriendsToInviteController)
 )
 
-// GET link ACTIVE hiện tại (chỉ OWNER/ADMIN của workspace)
+// GET link ACTIVE hiện tại
+// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
 router.get(
   '/:channelId/link',
   accessTokenValidator,
   validateParams(channelIdSchema),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canManageMembersValidator,
   asyncHandler(getActiveInviteLinkController)
 )
 
-// tạo channel
-router.post('/', accessTokenValidator, validate(createChannelSchema), asyncHandler(createChannelController))
+// tạo channel (quyền theo ChannelCreationPolicy của workspace)
+router.post(
+  '/',
+  accessTokenValidator,
+  validate(createChannelSchema),
+  canCreateChannelValidator,
+  asyncHandler(createChannelController)
+)
 
 // cập nhật channel (không cho update type)
 router.patch(
@@ -146,22 +164,26 @@ router.patch(
   asyncHandler(updateChannelNicknameController)
 )
 
-// Tạo link mới (chỉ OWNER/ADMIN)
+// Tạo link mới
+// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
 router.post(
   '/:channelId/link',
   accessTokenValidator,
   validateParams(channelIdSchema),
   validate(createInviteLinkSchema),
-  channelAdminValidator(),
+  channelMemberValidator,
+  canManageMembersValidator,
   asyncHandler(createInviteLinkController)
 )
 
-// Thu hồi link (chỉ OWNER/ADMIN)
+// Thu hồi link
+// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
 router.patch(
   '/:channelId/link/:code/revoke',
   accessTokenValidator,
   validateParams(channelIdSchema),
-  channelAdminValidator(),
+  channelMemberValidator,
+  canManageMembersValidator,
   asyncHandler(revokeInviteLinkController)
 )
 
@@ -183,24 +205,26 @@ router.delete(
   asyncHandler(cancelJoinRequestController)
 )
 
-// Admin gửi lời mời vào channel (yêu cầu quyền ADMIN trong channel)
+// Gửi lời mời vào channel
+// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
 router.post(
   '/:channelId/invite',
   accessTokenValidator,
   validateParams(channelIdSchema),
   validate(inviteUserBodySchema),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canManageMembersValidator,
   asyncHandler(inviteUserToChannelController)
 )
 
-// Admin thu hồi lời mời đã gửi
+// Thu hồi lời mời đã gửi
+// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
 router.delete(
   '/:channelId/invites/:userId',
   accessTokenValidator,
   validateParams(channelIdAndUserIdParamSchema),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canManageMembersValidator,
   asyncHandler(revokeInviteController)
 )
 
@@ -227,8 +251,8 @@ router.post(
   '/:channelId/requests/:userId/approve',
   accessTokenValidator,
   validateParams(channelIdAndUserIdParamSchema),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canApproveRequestsValidator,
   asyncHandler(approveJoinRequestController)
 )
 
@@ -237,9 +261,20 @@ router.post(
   '/:channelId/requests/:userId/reject',
   accessTokenValidator,
   validateParams(channelIdAndUserIdParamSchema),
-  checkChannelExistAndUserIsMember,
-  channelAdminValidator(),
+  channelMemberValidator,
+  canApproveRequestsValidator,
   asyncHandler(rejectJoinRequestController)
+)
+
+// Channel OWNER cấp/hạ quyền ADMIN cho member
+router.patch(
+  '/:channelId/members/:userId/role',
+  accessTokenValidator,
+  validateParams(channelIdAndUserIdParamSchema),
+  channelMemberValidator,
+  channelOwnerValidator,
+  validate(updateChannelMemberRoleSchema),
+  asyncHandler(updateChannelMemberRoleController)
 )
 
 export default router

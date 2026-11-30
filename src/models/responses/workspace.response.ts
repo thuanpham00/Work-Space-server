@@ -1,5 +1,6 @@
 import { Channel } from '~/models/responses/channel.response'
 import { MemberStatus, WorkspaceMemberRole } from '~/constants/enum'
+import { ChannelCreationPolicy } from '~/generated/prisma/enums'
 
 export interface WorkspaceMemberItem {
   id: string
@@ -55,9 +56,10 @@ export interface Workspace {
   description: string | null
   avatar: string | null
   ownerId: string | null
+  channelCreationPolicy: ChannelCreationPolicy
   createdAt: string
   updatedAt: string
-  role?: WorkspaceMemberRole
+  role: WorkspaceMemberRole
   categories?: WorkspaceCategory[]
 }
 

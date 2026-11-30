@@ -15,7 +15,6 @@ export enum ChannelType {
 }
 
 export enum WorkspaceMemberRole {
-  ADMIN = 'ADMIN',
   MEMBER = 'MEMBER',
   OWNER = 'OWNER'
 }
@@ -31,7 +30,13 @@ export enum MemberStatus {
 
 export enum ChannelMemberRole {
   ADMIN = 'ADMIN',
-  MEMBER = 'MEMBER'
+  MEMBER = 'MEMBER',
+  OWNER = 'OWNER'
+}
+
+export enum ChannelCreationPolicy {
+  OWNER_ONLY = 'OWNER_ONLY',
+  ALL_MEMBERS = 'ALL_MEMBERS'
 }
 
 export enum WorkMode {

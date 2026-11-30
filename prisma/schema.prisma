@@ -17,13 +17,20 @@ enum WorkMode {
 
 enum WorkspaceMemberRole {
   OWNER  @map("owner")
-  ADMIN  @map("admin")
   MEMBER @map("member")
 
   @@map("workspace_member_role")
 }
 
+enum ChannelCreationPolicy {
+  OWNER_ONLY   @map("owner_only")
+  ALL_MEMBERS  @map("all_members")
+
+  @@map("channel_creation_policy")
+}
+
 enum ChannelMemberRole {
+  OWNER  @map("owner")
   ADMIN  @map("admin")
   MEMBER @map("member")
 
@@ -120,6 +127,7 @@ model User {
 
   refreshTokens     RefreshToken[]
   ownedWorkspaces   Workspace[]        @relation("WorkspaceOwner")
+  createdChannels   Channel[]          @relation("ChannelCreator")
   workspaceMembers  WorkspaceMember[]
   channelMembers    ChannelMember[]
   messages          Message[]          @relation("MessageSender")
@@ -189,6 +197,7 @@ model Workspace {
   description String?  @db.Text
   avatar      String?  @db.VarChar(500)
   ownerId     BigInt?  @map("owner_id")
+  channelCreationPolicy ChannelCreationPolicy @default(OWNER_ONLY) @map("channel_creation_policy")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -273,12 +282,13 @@ model Channel {
   description String?      @db.Text
   type        ChannelType?
   isPrivate   Boolean      @default(false) @map("is_private")
-  isDefault   Boolean      @default(false) @map("is_default")
+  createdById BigInt?      @map("created_by_id")
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at")
 
   workspace      Workspace?              @relation(fields: [workspaceId], references: [id], onDelete: Cascade, map: "channels_workspace_id_fkey")
   category       CategoryChannel?        @relation(fields: [categoryId], references: [id], onDelete: SetNull, map: "channels_category_id_fkey")
+  createdBy      User?                   @relation("ChannelCreator", fields: [createdById], references: [id], onDelete: SetNull, map: "channels_created_by_id_fkey")
   members        ChannelMember[]
   messages       Message[]
   readStates     ChannelReadState[]      @relation("ChannelReadChannel")
@@ -290,7 +300,7 @@ model Channel {
 
   @@index([workspaceId])
   @@index([categoryId])
-  @@index([isDefault])
+  @@index([createdById])
   @@map("channels")
 }
 

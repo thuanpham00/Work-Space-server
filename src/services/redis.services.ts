@@ -1,6 +1,6 @@
 import Redis from 'ioredis'
 import databaseServices from './database.services'
-import { ChannelType, MemberStatus, MessageType } from '~/constants/enum'
+import { ChannelMemberRole, ChannelType, MemberStatus, MessageType } from '~/constants/enum'
 import { envConfig, REDIS_KEY_PREFIX } from '~/utils/config'
 
 /**
@@ -28,6 +28,7 @@ const WORKSPACE_TTL = 600 // 10 phút - workspace ít thay đổi
 const LATEST_MESSAGE_TTL = 300 // 5 phút - message mới nhất thay đổi liên tục khi có tin
 const USER_BRIEF_TTL = 600 // 10 phút - thông tin hiển thị ít thay đổi
 const NO_WORKSPACE = '__none__'
+const PERMISSION_CONTEXT_TTL = 60 // 1 phút - quyền channel thay đổi nhanh hơn metadata
 
 // ============ KẾT NỐI REDIS ============
 export const redis = new Redis(envConfig.redis_url, {
@@ -222,4 +223,134 @@ export const getUserBrief = async (userId: bigint) => {
 
   await redis.set(key, JSON.stringify(brief), 'EX', USER_BRIEF_TTL)
   return brief
+}
+
+/**
+ * ============================================================
+ * CACHE CONTEXT PHÂN QUYỀN CHANNEL
+ * ============================================================
+ * Dùng cho middleware phân quyền channel.
+ *
+ * Vì sao cần cache:
+ * - Middleware chạy trên MỌI request vào channel (messages, members, link, invite...).
+ * - Mỗi lần cần: channel.isPrivate + role của user trong channel.
+ * - Không cache → 2 query DB mỗi request (channel + channelMember).
+ *
+ * Vì sao TTL ngắn (60s):
+ * - Quyền của user trong channel THAY ĐỔI khi: được mời, accept invite, rời channel,
+ *   bị ban, admin đổi role. → Cần phải phản ánh nhanh.
+ * - Để an toàn, mọi flow thay đổi membership đều gọi invalidateChannelPermissionContext().
+ *
+ * Key:    chat:channel:10:perm:20
+ * Type:   JSON
+ * Value:  {
+ *           channel: { id, workspaceId, isPrivate },
+ *           member:  { role, status } | null
+ *         }
+ */
+export interface ChannelPermissionContext {
+  channel: {
+    id: string
+    workspaceId: string | null
+    isPrivate: boolean
+  }
+  member: {
+    role: ChannelMemberRole
+    status: MemberStatus
+  } | null
+}
+
+/**
+ * Lấy context phân quyền của user trong channel (có cache Redis).
+ *
+ * @param channelId Id channel
+ * @param userId    Id user đang request
+ * @returns context, hoặc `null` nếu channel không tồn tại
+ */
+export const getChannelPermissionContext = async (
+  channelId: string | number,
+  userId: string | number
+): Promise<ChannelPermissionContext | null> => {
+  const key = `channel:${String(channelId)}:perm:${String(userId)}`
+
+  // 1. Thử cache trước
+  const cached = await redis.get(key)
+  if (cached !== null) {
+    try {
+      return JSON.parse(cached) as ChannelPermissionContext
+    } catch {
+      // Cache hỏng (format cũ) → xoá để query lại
+      await redis.del(key)
+    }
+  }
+
+  // 2. Cache miss → query DB (1 lần gom cả channel + member của user)
+  const channel = await databaseServices.prisma.channel.findUnique({
+    where: { id: BigInt(channelId) },
+    select: {
+      id: true,
+      workspaceId: true,
+      isPrivate: true,
+      members: {
+        where: {
+          userId: BigInt(userId),
+          status: MemberStatus.ACTIVE
+        },
+        select: {
+          role: true,
+          status: true
+        }
+      }
+    }
+  })
+
+  // Channel không tồn tại → KHÔNG cache (tránh cache âm tính lâu dài)
+  if (!channel) return null
+
+  const context: ChannelPermissionContext = {
+    channel: {
+      id: channel.id.toString(),
+      workspaceId: channel.workspaceId ? channel.workspaceId.toString() : null,
+      isPrivate: channel.isPrivate
+    },
+    member:
+      channel.members.length > 0
+        ? {
+            role: channel.members[0].role as ChannelMemberRole,
+            status: channel.members[0].status as MemberStatus
+          }
+        : null
+  }
+
+  // 3. Ghi cache với TTL
+  await redis.set(key, JSON.stringify(context), 'EX', PERMISSION_CONTEXT_TTL)
+
+  return context
+}
+
+/**
+ * Xoá cache phân quyền của 1 user trong channel.
+ * Gọi sau khi membership thay đổi (mời/accept/rời/ban/đổi role).
+ */
+export const invalidateChannelPermissionContext = async (
+  channelId: bigint | string | number,
+  userId?: bigint | string | number
+): Promise<void> => {
+  if (userId !== undefined) {
+    // Xoá cache của user cụ thể
+    await redis.del(`channel:${String(channelId)}:perm:${String(userId)}`)
+    return
+  }
+
+  // Không có userId cụ thể → xoá toàn bộ perm cache của channel.
+  // Dùng SCAN (không dùng KEYS) để không block Redis server.
+  const pattern = `channel:${String(channelId)}:perm:*`
+  const found = await redis.scanStream({ match: pattern, count: 100 })
+  const keys: string[] = []
+  for await (const batch of found) {
+    keys.push(...(batch as string[]))
+  }
+  if (keys.length > 0) {
+    await redis.del(...keys)
+  }
 }

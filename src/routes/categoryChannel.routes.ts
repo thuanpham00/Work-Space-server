@@ -6,6 +6,7 @@ import {
   updateCategoryChannelController
 } from '~/controllers/categoryChannel.controller'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
+import { checkActiveMembershipValidator, workspaceOwnerValidator } from '~/middlewares/workspace.middlewares'
 import { asyncHandler, validate, validateParams } from '~/middlewares/errorHandler.middlewares'
 import {
   createCategoryChannelSchema,
@@ -21,6 +22,7 @@ router.get(
   '/:workspaceId',
   accessTokenValidator,
   validateParams(workspaceIdSchema),
+  checkActiveMembershipValidator,
   asyncHandler(getCategoriesByWorkspaceController)
 )
 
@@ -29,6 +31,7 @@ router.post(
   '/',
   accessTokenValidator,
   validate(createCategoryChannelSchema),
+  workspaceOwnerValidator,
   asyncHandler(createCategoryChannelController)
 )
 
@@ -38,6 +41,7 @@ router.put(
   accessTokenValidator,
   validateParams(categoryChannelIdSchema),
   validate(updateCategoryChannelSchemaAlias),
+  workspaceOwnerValidator,
   asyncHandler(updateCategoryChannelController)
 )
 
@@ -47,6 +51,7 @@ router.delete(
   accessTokenValidator,
   validateParams(categoryChannelIdSchema),
   validate(deleteCategoryChannelSchema),
+  workspaceOwnerValidator,
   asyncHandler(deleteCategoryChannelController)
 )
 

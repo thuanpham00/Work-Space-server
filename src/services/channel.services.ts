@@ -18,11 +18,11 @@ import { ChannelInviteStatus } from '~/models/responses/channel.response'
 import { generateUniqueInviteCode } from '~/utils/utils'
 import { envConfig } from '~/utils/config'
 import type { Prisma } from '~/generated/prisma/client'
-import { invalidateChannelMembers } from './redis.services'
+import { invalidateChannelMembers, invalidateChannelPermissionContext } from './redis.services'
 import { getUnreadCountForUser } from './unread.services'
 
 class ChannelService {
-  async createChannel({ categoryId, name, description, type, isPrivate, isDefault }: CreateChannelBody) {
+  async createChannel({ categoryId, name, description, type, isPrivate }: CreateChannelBody, creatorId: bigint) {
     const category = await databaseServices.prisma.categoryChannel.findUnique({
       where: {
         id: BigInt(categoryId)
@@ -60,9 +60,6 @@ class ChannelService {
       nickname: ''
     }))
 
-    // Validation logic: isPrivate = true → isDefault = false
-    const finalIsDefault = isPrivate ? false : (isDefault ?? false)
-
     const channel = await databaseServices.prisma.channel.create({
       data: {
         workspaceId: category.workspaceId,
@@ -71,7 +68,7 @@ class ChannelService {
         description: description ?? null,
         type: type.toUpperCase() as ChannelType,
         isPrivate: isPrivate ?? false,
-        isDefault: finalIsDefault,
+        createdById: creatorId,
         config: {
           create: {
             accent: configChannel.defaultAccent,
@@ -85,8 +82,8 @@ class ChannelService {
         }),
         members: {
           create: {
-            userId: category.workspace.ownerId!,
-            role: ChannelMemberRole.ADMIN,
+            userId: creatorId,
+            role: ChannelMemberRole.OWNER,
             joinedAt: new Date()
           }
         }
@@ -95,6 +92,7 @@ class ChannelService {
 
     // (channel mới chưa có cache, DEL key không tồn tại = vô hại)
     await invalidateChannelMembers(channel.id)
+    await invalidateChannelPermissionContext(channel.id)
 
     return {
       id: channel.id.toString(),
@@ -104,7 +102,6 @@ class ChannelService {
       description: channel.description,
       type: channel.type,
       isPrivate: channel.isPrivate,
-      isDefault: channel.isDefault,
       createdAt: channel.createdAt.toISOString(),
       updatedAt: channel.updatedAt.toISOString()
     }
@@ -209,60 +206,69 @@ class ChannelService {
   }
 
   async getChannelStatus(channelId: bigint, userId: bigint) {
-    const channel = await databaseServices.prisma.channel.findUnique({
-      where: {
-        id: channelId
-      },
-      select: {
-        id: true,
-        workspaceId: true,
-        categoryId: true,
-        name: true,
-        description: true,
-        type: true,
-        isPrivate: true,
-        isDefault: true,
-        createdAt: true,
-        updatedAt: true,
-        workspace: {
-          include: {
-            owner: {
-              select: {
-                id: true,
-                username: true,
-                avatar: true,
-                fullName: true
+    const [channelMember, quantityMembers, channel] = await Promise.all([
+      databaseServices.prisma.channelMember.findUnique({
+        where: {
+          channelId_userId: {
+            channelId,
+            userId
+          }
+        },
+        select: {
+          status: true,
+          role: true
+        }
+      }),
+      databaseServices.prisma.channelMember.count({
+        where: {
+          channelId: channelId,
+          status: MemberStatus.ACTIVE
+        }
+      }),
+      databaseServices.prisma.channel.findUnique({
+        where: {
+          id: channelId
+        },
+        select: {
+          id: true,
+          workspaceId: true,
+          categoryId: true,
+          name: true,
+          description: true,
+          type: true,
+          isPrivate: true,
+          createdAt: true,
+          updatedAt: true,
+          workspace: {
+            include: {
+              owner: {
+                select: {
+                  id: true,
+                  username: true,
+                  avatar: true,
+                  fullName: true
+                }
               }
             }
           }
         }
-      }
-    })
+      })
+    ])
 
-    const channelMember = await databaseServices.prisma.channelMember.findUnique({
-      where: {
-        channelId_userId: {
-          channelId,
-          userId
-        }
-      },
-      select: {
-        status: true,
-        role: true
-      }
-    })
-
-    const workspaceMember = await databaseServices.prisma.workspaceMember.findUnique({
-      where: {
-        workspaceId_userId: {
-          workspaceId: channel?.workspaceId ?? BigInt(0),
-          userId: userId ?? BigInt(0)
-        }
-      },
-      select: {
-        role: true
-      }
-    })
+    const workspaceMember =
+      channel?.workspaceId != null
+        ? await databaseServices.prisma.workspaceMember.findUnique({
+            where: {
+              workspaceId_userId: {
+                workspaceId: channel.workspaceId,
+                userId
+              }
+            },
+            select: {
+              role: true
+            }
+          })
+        : null
 
     return {
       channel: {
@@ -274,7 +280,6 @@ class ChannelService {
         description: channel?.description,
         type: channel?.type,
         isPrivate: channel?.isPrivate,
-        isDefault: channel?.isDefault,
         createdAt: channel?.createdAt.toISOString(),
         updatedAt: channel?.updatedAt.toISOString(),
         channelStatus: channelMember ? (channelMember.status as string) : null,
@@ -287,7 +292,8 @@ class ChannelService {
               avatar: channel.workspace.owner.avatar,
               fullName: channel.workspace.owner.fullName
             }
-          : null
+          : null,
+        quantityMembers: quantityMembers ?? 0
       }
     }
   }
@@ -333,7 +339,6 @@ class ChannelService {
       description: channel.description,
       type: channel.type,
       isPrivate: channel.isPrivate,
-      isDefault: channel.isDefault,
       createdAt: channel.createdAt.toISOString(),
       updatedAt: channel.updatedAt.toISOString(),
       members: channel.members.map((m) => ({
@@ -394,24 +399,12 @@ class ChannelService {
       }
     }
 
-    // Validation logic: isPrivate = true → isDefault = false
-    const finalIsPrivate = body.isPrivate !== undefined ? body.isPrivate : existingChannel.isPrivate
-    const finalIsDefault = body.isDefault !== undefined ? body.isDefault : existingChannel.isDefault
-
-    if (finalIsPrivate === true && finalIsDefault === true) {
-      throw new ErrorWithStatus({
-        message: 'Channel private không thể là channel mặc định (isDefault phải là false)',
-        status: httpStatus.BAD_REQUESTED
-      })
-    }
-
     // Build data update - không cho phép update type
     const updateData: any = {}
     if (body.name !== undefined) updateData.name = body.name
     if (body.description !== undefined) updateData.description = body.description
     if (body.categoryId !== undefined) updateData.categoryId = BigInt(body.categoryId)
     if (body.isPrivate !== undefined) updateData.isPrivate = body.isPrivate
-    if (body.isDefault !== undefined) updateData.isDefault = body.isDefault
 
     const updatedChannel = await databaseServices.prisma.channel.update({
       where: { id: channelId },
@@ -426,7 +419,6 @@ class ChannelService {
       description: updatedChannel.description,
       type: updatedChannel.type,
       isPrivate: updatedChannel.isPrivate,
-      isDefault: updatedChannel.isDefault,
       createdAt: updatedChannel.createdAt.toISOString(),
       updatedAt: updatedChannel.updatedAt.toISOString()
     }
@@ -927,7 +919,7 @@ class ChannelService {
       })
 
       // 2. Đồng bộ workspaceMember dựa trên tập channelMember của user trong workspace
-      await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+      await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
       return {
         channelId: channelMember.channelId.toString(),
@@ -976,7 +968,7 @@ class ChannelService {
       })
 
       // 2. Đồng bộ workspaceMember
-      await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+      await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
       return {
         channelId: channelMember.channelId.toString(),
@@ -1038,7 +1030,7 @@ class ChannelService {
       })
 
       // Đồng bộ workspaceMember
-      await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+      await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
       return {
         channelId: channelMember.channelId.toString(),
@@ -1082,7 +1074,7 @@ class ChannelService {
       })
 
       // Đồng bộ workspaceMember
-      await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+      await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
       return {
         channelId: channelMember.channelId.toString(),
@@ -1143,7 +1135,7 @@ class ChannelService {
         })
 
         // Đồng bộ workspaceMember
-        await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+        await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
         return {
           channelId: channelMember.channelId.toString(),
@@ -1198,7 +1190,7 @@ class ChannelService {
       })
 
       // Đồng bộ workspaceMember
-      await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+      await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
       return {
         channelId: channelMember.channelId.toString(),
@@ -1258,7 +1250,7 @@ class ChannelService {
         })
 
         // Đồng bộ workspaceMember
-        await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+        await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
         return {
           channelId: channelMember.channelId.toString(),
@@ -1315,7 +1307,7 @@ class ChannelService {
       })
 
       // Đồng bộ workspaceMember
-      await syncWorkspaceMember(tx, channel.workspaceId!, userId)
+      await syncWorkspaceMember(tx, channel.workspaceId!, userId, channelId)
 
       return {
         channelId: channelMember.channelId.toString(),
@@ -1325,12 +1317,70 @@ class ChannelService {
       }
     })
   }
+
+  async updateChannelMemberRole(channelId: bigint, targetUserId: bigint, newRole: ChannelMemberRole, actorId: bigint) {
+    const channel = await databaseServices.prisma.channel.findUnique({
+      where: { id: channelId },
+      select: { id: true, createdById: true }
+    })
+
+    if (!channel) {
+      throw new ErrorWithStatus({
+        message: 'Channel không tồn tại',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    // Không cho API này set OWNER.
+    if (newRole === ChannelMemberRole.OWNER) {
+      throw new ErrorWithStatus({
+        message: 'Không thể cấp OWNER channel qua API này',
+        status: httpStatus.BAD_REQUESTED
+      })
+    }
+
+    // Không cho đổi role của người tạo channel (owner thật).
+    if (channel.createdById === targetUserId) {
+      throw new ErrorWithStatus({
+        message: 'Không thể đổi role của owner channel',
+        status: httpStatus.BAD_REQUESTED
+      })
+    }
+
+    const target = await databaseServices.prisma.channelMember.findUnique({
+      where: { channelId_userId: { channelId, userId: targetUserId } },
+      select: { role: true, status: true }
+    })
+
+    if (!target || target.status !== MemberStatus.ACTIVE) {
+      throw new ErrorWithStatus({
+        message: 'Thành viên channel không tồn tại hoặc không active',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    const updated = await databaseServices.prisma.channelMember.update({
+      where: { channelId_userId: { channelId, userId: targetUserId } },
+      data: { role: newRole }
+    })
+
+    await invalidateChannelPermissionContext(channelId, targetUserId)
+    await invalidateChannelMembers(channelId)
+
+    return {
+      channelId: channelId.toString(),
+      userId: targetUserId.toString(),
+      role: updated.role,
+      updatedById: actorId.toString()
+    }
+  }
 }
 
 export async function syncWorkspaceMember(
   tx: Prisma.TransactionClient,
   workspaceId: bigint,
-  userId: bigint
+  userId: bigint,
+  channelId?: bigint
 ): Promise<void> {
   // 1. Đếm channelMember theo status (kèm join channel.workspaceId)
   const [nActive, nPending, nBanned, nEverActive] = await Promise.all([
@@ -1410,6 +1460,14 @@ export async function syncWorkspaceMember(
       where: { workspaceId_userId: { workspaceId, userId } },
       data: { status: newStatus }
     })
+  }
+
+  // ★ Invalidate cache phân quyền của user trong channel vừa thay đổi.
+  // Hàm này là "choke point" duy nhất cho mọi flow đổi membership
+  // (mời / accept / rời / duyệt / từ chối / hủy request) → gọi ở đây là đủ.
+  if (channelId !== undefined) {
+    await invalidateChannelPermissionContext(channelId, userId)
+    await invalidateChannelMembers(channelId)
   }
 }
 

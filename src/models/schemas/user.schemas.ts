@@ -97,6 +97,13 @@ export const inviteUserBodySchema = z.object({
   userId: z.string().min(1, 'ID user được mời không được để trống')
 })
 
+// Schema body cho route đổi role channel (chỉ cho ADMIN/MEMBER)
+export const updateChannelMemberRoleSchema = z.object({
+  role: z.enum(['ADMIN', 'MEMBER'])
+})
+
+export type UpdateChannelMemberRoleBody = z.infer<typeof updateChannelMemberRoleSchema>
+
 // Type inference từ schema
 export type RegisterBody = z.infer<typeof registerSchema>
 export type UpdateUserBody = z.infer<typeof updateUserSchema>

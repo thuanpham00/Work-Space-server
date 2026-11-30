@@ -89,14 +89,18 @@ export interface WorkspaceUpdatedPayload {
 }
 
 /**
- * Lấy toàn bộ ADMIN ACTIVE của channel (trừ `excludeUserId` nếu có).
+ * Lấy toàn bộ OWNER/ADMIN ACTIVE của channel (trừ `excludeUserId` nếu có).
  *
- * Dùng chung cho mọi flow join-request cần báo cho A:
+ * Dùng chung cho mọi flow join-request cần báo cho người quản lý channel:
  * sent / cancelled / approved / rejected.
  */
 export const getChannelAdminIds = async (channelId: bigint, excludeUserId?: bigint | null): Promise<bigint[]> => {
   const admins = await databaseServices.prisma.channelMember.findMany({
-    where: { channelId, role: ChannelMemberRole.ADMIN, status: MemberStatus.ACTIVE },
+    where: {
+      channelId,
+      role: { in: [ChannelMemberRole.OWNER, ChannelMemberRole.ADMIN] },
+      status: MemberStatus.ACTIVE
+    },
     select: { userId: true }
   })
 

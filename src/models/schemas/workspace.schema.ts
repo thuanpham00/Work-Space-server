@@ -35,3 +35,9 @@ export const createInviteLinkSchema = z.object({
 })
 
 export type CreateInviteLinkBody = z.infer<typeof createInviteLinkSchema>['body']
+
+export const updateChannelCreationPolicySchema = z.object({
+  policy: z.enum(['OWNER_ONLY', 'ALL_MEMBERS'])
+})
+
+export type UpdateChannelCreationPolicyBody = z.infer<typeof updateChannelCreationPolicySchema>

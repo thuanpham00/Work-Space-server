@@ -1,77 +1,242 @@
 import { NextFunction, Response } from 'express'
-import { ChannelMemberRole, MemberStatus } from '~/constants/enum'
+import { ChannelCreationPolicy, ChannelMemberRole, MemberStatus, WorkspaceMemberRole } from '~/constants/enum'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import databaseServices from '~/services/database.services'
+import { getChannelPermissionContext } from '~/services/redis.services'
 
-export const channelAdminValidator = (allowedRoles: ChannelMemberRole[] = [ChannelMemberRole.ADMIN]) => {
-  return async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
-    const channelIdRaw = req.params.channelId as string
-    const { user_id } = req.decode_authorization
+/**
+ * Tầng 1: Resolve context phân quyền của user trong channel.
+ *
+ * - Channel không tồn tại → 404
+ * - User không phải member ACTIVE → 403 "Bạn không phải thành viên của channel này"
+ *
+ * Gán vào req:
+ * - `req.channelMember` = { role, status }
+ * - `req.channel`       = { id, workspaceId, isPrivate }
+ */
+export const channelMemberValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const channelIdRaw = req.params.channelId as string
+  const { user_id } = req.decode_authorization
 
-    if (!user_id || !channelIdRaw) {
-      throw new ErrorWithStatus({
-        message: 'Thiếu user_id hoặc channelId',
-        status: httpStatus.BAD_REQUESTED
-      })
-    }
-
-    const userId = BigInt(user_id)
-    const channelId = BigInt(channelIdRaw)
-
-    const channel = await databaseServices.prisma.channel.findUnique({
-      where: { id: channelId },
-      select: { id: true, workspaceId: true }
+  if (!channelIdRaw || !user_id) {
+    throw new ErrorWithStatus({
+      message: 'Không tìm thấy channelId hoặc user_id',
+      status: httpStatus.NOTFOUND
     })
-
-    if (!channel || !channel.workspaceId) {
-      throw new ErrorWithStatus({
-        message: 'Không tìm thấy channel hoặc channel không thuộc workspace nào',
-        status: httpStatus.NOTFOUND
-      })
-    }
-
-    const workspaceMember = await databaseServices.prisma.workspaceMember.findUnique({
-      where: { workspaceId_userId: { workspaceId: channel.workspaceId, userId } },
-      select: { status: true }
-    })
-
-    if (!workspaceMember || workspaceMember.status !== MemberStatus.ACTIVE) {
-      throw new ErrorWithStatus({
-        message: 'Bạn không thuộc workspace của channel này',
-        status: httpStatus.FORBIDDEN
-      })
-    }
-
-    const channelMember = await databaseServices.prisma.channelMember.findUnique({
-      where: { channelId_userId: { channelId, userId } },
-      select: { role: true, status: true }
-    })
-
-    if (!channelMember || channelMember.status !== MemberStatus.ACTIVE) {
-      throw new ErrorWithStatus({
-        message: 'Bạn không phải thành viên của channel này',
-        status: httpStatus.FORBIDDEN
-      })
-    }
-
-    if (!allowedRoles.includes(channelMember.role as ChannelMemberRole)) {
-      throw new ErrorWithStatus({
-        message: 'Bạn không đủ quyền cho thao tác này trên channel',
-        status: httpStatus.FORBIDDEN
-      })
-    }
-
-    req.channelMember = {
-      role: channelMember.role as ChannelMemberRole,
-      status: channelMember.status as MemberStatus
-    }
-
-    next()
   }
+
+  const context = await getChannelPermissionContext(channelIdRaw, user_id)
+
+  if (!context) {
+    throw new ErrorWithStatus({
+      message: 'Không tìm thấy channel',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  // Chưa là member (hoặc member nhưng status ≠ ACTIVE) → không có quyền trên channel này
+  if (!context.member) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không phải thành viên của channel này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  req.channelMember = {
+    role: context.member.role,
+    status: context.member.status
+  }
+  req.channel = context.channel
+
+  next()
 }
 
+/**
+ * Tầng 2: Quyền "quản lý thành viên" (mời bạn bè, gửi lời mời, tạo/thu hồi link).
+ *
+ * - OWNER/ADMIN → OK (mọi kênh)
+ * - MEMBER → OK nếu kênh public, 403 nếu kênh private
+ *
+ * Yêu cầu `channelMemberValidator` chạy trước.
+ */
+export const canManageMembersValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const { role } = req.channelMember ?? {}
+  const { isPrivate } = req.channel ?? {}
+
+  // Chưa resolve context → middleware sai thứ tự
+  if (!role || isPrivate === undefined) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không phải thành viên của channel này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  // OWNER/ADMIN → mọi quyền, mọi kênh
+  if (role === ChannelMemberRole.OWNER || role === ChannelMemberRole.ADMIN) {
+    return next()
+  }
+
+  // MEMBER → chỉ được trên kênh public
+  if (!isPrivate) {
+    return next()
+  }
+
+  throw new ErrorWithStatus({
+    message: 'Bạn không đủ quyền cho thao tác này trên channel',
+    status: httpStatus.FORBIDDEN
+  })
+}
+
+/**
+ * Tầng 3: Quyền "lời duyệt" (xem DS lời duyệt, duyệt/từ chối yêu cầu).
+ *
+ * - OWNER/ADMIN → OK (mọi kênh)
+ * - MEMBER → 403 (mọi kênh, public hay private)
+ *
+ * Yêu cầu `channelMemberValidator` chạy trước.
+ */
+export const canApproveRequestsValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const { role } = req.channelMember ?? {}
+
+  if (!role) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không phải thành viên của channel này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  if (role !== ChannelMemberRole.OWNER && role !== ChannelMemberRole.ADMIN) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không đủ quyền cho thao tác này trên channel',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  next()
+}
+
+/**
+ * Kiểm tra actor là OWNER của channel hiện tại.
+ * Dùng cho API cấp/hạ ADMIN channel.
+ *
+ * Yêu cầu `channelMemberValidator` chạy trước.
+ */
+export const channelOwnerValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const { role } = req.channelMember ?? {}
+
+  if (!role) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không phải thành viên của channel này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  if (role !== ChannelMemberRole.OWNER) {
+    throw new ErrorWithStatus({
+      message: 'Chỉ owner channel được thực hiện thao tác này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  next()
+}
+
+/**
+ * Kiểm tra quyền tạo channel theo ChannelCreationPolicy của workspace.
+ *
+ * - OWNER_ONLY: chỉ workspace OWNER được tạo.
+ * - ALL_MEMBERS: mọi workspace MEMBER ACTIVE được tạo.
+ *
+ * Gán vào req:
+ * - `req.workspaceId`
+ * - `req.workspaceMember`
+ */
+export const canCreateChannelValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const { categoryId } = req.body as { categoryId?: string }
+  const { user_id } = req.decode_authorization
+
+  if (!categoryId || !user_id) {
+    throw new ErrorWithStatus({
+      message: 'Thiếu categoryId hoặc user_id',
+      status: httpStatus.BAD_REQUESTED
+    })
+  }
+
+  if (!/^\d+$/.test(categoryId)) {
+    throw new ErrorWithStatus({
+      message: 'Category không tồn tại',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  const userId = BigInt(user_id)
+
+  const category = await databaseServices.prisma.categoryChannel.findUnique({
+    where: { id: BigInt(categoryId) },
+    select: { workspaceId: true }
+  })
+
+  if (!category) {
+    throw new ErrorWithStatus({
+      message: 'Category không tồn tại',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  const workspace = await databaseServices.prisma.workspace.findUnique({
+    where: { id: category.workspaceId },
+    select: {
+      id: true,
+      ownerId: true,
+      channelCreationPolicy: true,
+      members: {
+        where: { userId, status: MemberStatus.ACTIVE },
+        select: { role: true, status: true }
+      }
+    }
+  })
+
+  if (!workspace) {
+    throw new ErrorWithStatus({
+      message: 'Workspace không tồn tại',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  const member = workspace.members[0]
+
+  if (!member) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không có quyền truy cập workspace này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  if (workspace.channelCreationPolicy === ChannelCreationPolicy.OWNER_ONLY) {
+    const isOwner = workspace.ownerId === userId || member.role === WorkspaceMemberRole.OWNER
+    if (!isOwner) {
+      throw new ErrorWithStatus({
+        message: 'Bạn không đủ quyền tạo channel trong workspace này',
+        status: httpStatus.FORBIDDEN
+      })
+    }
+  }
+
+  req.workspaceId = workspace.id.toString()
+  req.workspaceMember = {
+    role: member.role as WorkspaceMemberRole,
+    status: member.status as MemberStatus
+  }
+
+  next()
+}
+
+/**
+ * Kiểm tra channel tồn tại và user là member ACTIVE.
+ * Dùng cho các route xem channel/messages/attachments.
+ */
 export const checkChannelExistAndUserIsMember = async (
   req: AuthenticatedRequest,
   _res: Response,
@@ -113,6 +278,10 @@ export const checkChannelExistAndUserIsMember = async (
   next()
 }
 
+/**
+ * Kiểm tra channel tồn tại (không yêu cầu user là member).
+ * Dùng cho các endpoint user tự thao tác với lời mời của chính mình.
+ */
 export const checkChannelExistOnly = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
   const channelIdRaw = req.params.channelId as string
 
