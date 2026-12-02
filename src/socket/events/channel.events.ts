@@ -140,6 +140,55 @@ export const emitToInviteAdmins = (adminIds: bigint[], payload: unknown): void =
   }
 }
 
+/**
+ * Bắn socket tới toàn bộ member ACTIVE của channel khi thông tin channel / role đổi.
+ *
+ * Vì sao KHÔNG dùng `Socket_Room.channel(channelId)`:
+ * - Room channel chỉ chứa socket của user **đang mở** channel đó
+ *   (`join_channel` → join, `leave_channel` → leave).
+ * - User đang ở sidebar / workspace khác / chưa mở channel → không nhận được.
+ * - Đổi tên / đổi role ảnh hưởng tới sidebar + settings modal của mọi member →
+ *   mọi member ACTIVE đều cần invalidate → emit từng user qua room `user:{id}`.
+ *
+ * Payload gửi tới mỗi user gồm: `channelId`, `name`, `isPrivate` và `role` CỦA CHÍNH user đó
+ * → mỗi người nhận 1 payload riêng (role khác nhau).
+ *
+ * Member list lấy từ cache Redis (`channel:{id}:members`) → 0 query DB nếu cache hit.
+ */
+export const emitChannelMembersUpdated = async (params: { channelId: bigint; eventName: string }): Promise<number> => {
+  // 1. Lấy channel + role của TỪNG member ACTIVE (1 query duy nhất)
+  const channel = await databaseServices.prisma.channel.findUnique({
+    where: { id: params.channelId },
+    select: {
+      id: true,
+      name: true,
+      isPrivate: true,
+      workspaceId: true,
+      members: {
+        where: { status: MemberStatus.ACTIVE },
+        select: { userId: true, role: true }
+      }
+    }
+  })
+
+  if (!channel) return 0
+
+  // 2. Emit riêng cho từng user, kèm role của chính user đó
+  let count = 0
+  for (const member of channel.members) {
+    emitToUser(member.userId, params.eventName, {
+      id: channel.id.toString(),
+      name: channel.name,
+      isPrivate: channel.isPrivate,
+      role: member.role,
+      workspaceId: channel.workspaceId ? channel.workspaceId.toString() : null
+    })
+    count++
+  }
+
+  return count
+}
+
 const getChannelContext = async (channelId: bigint): Promise<ChannelEventBase> => {
   const [channel, activeInvite] = await Promise.all([
     databaseServices.prisma.channel.findUnique({

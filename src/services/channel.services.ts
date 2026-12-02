@@ -411,6 +411,15 @@ class ChannelService {
       data: updateData
     })
 
+    // Đổi `isPrivate` (public ↔ private) là thuộc tính CHUNG của channel → cache phân quyền
+    // của MỌI user trong channel cũng phải xoá.
+    // Nếu không, họ sẽ thấy `isPrivate` cũ tới hết TTL (60s) → ví dụ kênh đã đóng
+    // nhưng member vẫn mời được bạn bè, hoặc kênh đã mở nhưng member vẫn bị chặn.
+    // Chỉ `isPrivate` nằm trong perm context; tên/mô tả/category thì không.
+    if (body.isPrivate !== undefined) {
+      await invalidateChannelPermissionContext(channelId)
+    }
+
     return {
       id: updatedChannel.id.toString(),
       workspaceId: updatedChannel.workspaceId ? updatedChannel.workspaceId.toString() : null,
@@ -1321,7 +1330,7 @@ class ChannelService {
   async updateChannelMemberRole(channelId: bigint, targetUserId: bigint, newRole: ChannelMemberRole, actorId: bigint) {
     const channel = await databaseServices.prisma.channel.findUnique({
       where: { id: channelId },
-      select: { id: true, createdById: true }
+      select: { id: true }
     })
 
     if (!channel) {
@@ -1339,10 +1348,12 @@ class ChannelService {
       })
     }
 
-    // Không cho đổi role của người tạo channel (owner thật).
-    if (channel.createdById === targetUserId) {
+    // Không cho tự đổi vai trò của chính mình.
+    // Owner tự hạ quyền → mất OWNER vĩnh viễn, mà API này lại chặn set OWNER
+    // nên không ai có thể cấp lại được.
+    if (targetUserId === actorId) {
       throw new ErrorWithStatus({
-        message: 'Không thể đổi role của owner channel',
+        message: 'Không thể tự đổi vai trò của chính mình',
         status: httpStatus.BAD_REQUESTED
       })
     }
@@ -1357,6 +1368,26 @@ class ChannelService {
         message: 'Thành viên channel không tồn tại hoặc không active',
         status: httpStatus.NOTFOUND
       })
+    }
+
+    // Không cho đổi role của chủ kênh (OWNER).
+    // Lấy từ `channel_members.role` — nguồn sự thật — thay vì `channel.createdById`
+    // vì cột này nullable và có thể lệch (owner xoá account → onDelete: SetNull).
+    if (target.role === ChannelMemberRole.OWNER) {
+      throw new ErrorWithStatus({
+        message: 'Không thể đổi role của owner channel',
+        status: httpStatus.BAD_REQUESTED
+      })
+    }
+
+    // Role đã đúng sẵn → không cần ghi DB lại, cũng không cần bắn socket.
+    if (target.role === newRole) {
+      return {
+        channelId: channelId.toString(),
+        userId: targetUserId.toString(),
+        role: target.role,
+        updatedById: actorId.toString()
+      }
     }
 
     const updated = await databaseServices.prisma.channelMember.update({

@@ -21,6 +21,7 @@ import { InviteLinkData } from '~/models/responses/workspace.response'
 import { FriendToInviteChannel } from '~/models/responses/friend.responses'
 import { InviteUserBody, UpdateChannelMemberRoleBody } from '~/models/schemas/user.schemas'
 import {
+  emitChannelMembersUpdated,
   notifyChannelInviteAccepted,
   notifyChannelInviteRejected,
   notifyChannelInviteRevoked,
@@ -122,9 +123,9 @@ export const updateChannelController = async (req: AuthenticatedRequest, res: Re
   const { channelId } = req.params as { channelId: string }
   const channel = await channelServices.updateChannel(BigInt(channelId), req.body as UpdateChannelBody)
 
-  // Emit socket event để các client khác cập nhật
-  io?.to(Socket_Room.channel(channelId.toString())).emit('channel_updated', {
-    channelId
+  emitChannelMembersUpdated({
+    channelId: BigInt(channelId),
+    eventName: 'channel_updated'
   })
 
   const response: ApiResponse<{ channel: Channel }> = {
@@ -521,26 +522,6 @@ export const approveJoinRequestController = async (req: AuthenticatedRequest, re
   res.json(response)
 }
 
-export const updateChannelMemberRoleController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId, userId } = req.params as { channelId: string; userId: string }
-  const { role } = req.body as UpdateChannelMemberRoleBody
-  const { user_id: actorId } = req.decode_authorization as TokenPayload
-
-  const result = await channelServices.updateChannelMemberRole(
-    BigInt(channelId),
-    BigInt(userId),
-    role as ChannelMemberRole,
-    BigInt(actorId)
-  )
-
-  const response: ApiResponse<typeof result> = {
-    message: 'Cập nhật vai trò thành viên channel thành công',
-    data: result
-  }
-
-  res.json(response)
-}
-
 export const rejectJoinRequestController = async (req: AuthenticatedRequest, res: Response) => {
   const { channelId, userId } = req.params as { channelId: string; userId: string }
   const { user_id: adminId } = req.decode_authorization as TokenPayload
@@ -560,6 +541,31 @@ export const rejectJoinRequestController = async (req: AuthenticatedRequest, res
     status: string
   }> = {
     message: 'Từ chối yêu cầu tham gia channel thành công',
+    data: result
+  }
+
+  res.json(response)
+}
+
+export const updateChannelMemberRoleController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, userId } = req.params as { channelId: string; userId: string }
+  const { role } = req.body as UpdateChannelMemberRoleBody
+  const { user_id: actorId } = req.decode_authorization as TokenPayload
+
+  const result = await channelServices.updateChannelMemberRole(
+    BigInt(channelId),
+    BigInt(userId),
+    role as ChannelMemberRole,
+    BigInt(actorId)
+  )
+
+  emitChannelMembersUpdated({
+    channelId: BigInt(channelId),
+    eventName: 'channel_member_role_updated'
+  })
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Cập nhật vai trò thành viên channel thành công',
     data: result
   }
 

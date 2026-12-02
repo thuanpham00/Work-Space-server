@@ -90,14 +90,22 @@ export const canManageMembersValidator = async (req: AuthenticatedRequest, _res:
 }
 
 /**
- * Tầng 3: Quyền "lời duyệt" (xem DS lời duyệt, duyệt/từ chối yêu cầu).
+ * Tầng 3: Quyền "quản trị" channel — chỉ OWNER/ADMIN.
  *
- * - OWNER/ADMIN → OK (mọi kênh)
- * - MEMBER → 403 (mọi kênh, public hay private)
+ * Dùng chung cho các thao tác:
+ * - Xem/duyệt lời mời & yêu cầu tham gia
+ * - Sửa thông tin kênh: tên, mô tả, category, isPrivate, theme
+ *
+ * Quy tắc:
+ * - OWNER/ADMIN → OK (mọi kênh, public hay private)
+ * - MEMBER → 403 (kể cả kênh public)
+ *
+ * KHÁC `canManageMembersValidator`: middleware đó cho MEMBER mời bạn bè trên kênh public,
+ * còn đây là quyền quản trị → chỉ ADMIN/OWNER.
  *
  * Yêu cầu `channelMemberValidator` chạy trước.
  */
-export const canApproveRequestsValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+export const requireChannelAdmin = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
   const { role } = req.channelMember ?? {}
 
   if (!role) {

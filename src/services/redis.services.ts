@@ -182,14 +182,6 @@ export const invalidateChannelMembers = async (channelId: bigint | string | numb
 }
 
 /**
- * Xoá cache khi channel.workspaceId thay đổi.
- * (Hiếm khi xảy ra, nhưng cần có để đảm bảo consistency)
- */
-export const invalidateChannelWorkspace = (channelId: number): Promise<number> => {
-  return redis.del(`channel:${channelId}:workspace`)
-}
-
-/**
  * 
  *  Key:    user:10:brief
     Type:   JSON
@@ -260,16 +252,9 @@ export interface ChannelPermissionContext {
   } | null
 }
 
-/**
- * Lấy context phân quyền của user trong channel (có cache Redis).
- *
- * @param channelId Id channel
- * @param userId    Id user đang request
- * @returns context, hoặc `null` nếu channel không tồn tại
- */
 export const getChannelPermissionContext = async (
-  channelId: string | number,
-  userId: string | number
+  channelId: string | number | bigint,
+  userId: string | number | bigint
 ): Promise<ChannelPermissionContext | null> => {
   const key = `channel:${String(channelId)}:perm:${String(userId)}`
 

@@ -43,13 +43,13 @@ import {
 import { createInviteLinkSchema } from '~/models/schemas/workspace.schema'
 import { uploadMessageMiddleware } from '~/middlewares/upload.middlewares'
 import {
-  canApproveRequestsValidator,
   canCreateChannelValidator,
   canManageMembersValidator,
   channelMemberValidator,
   channelOwnerValidator,
   checkChannelExistAndUserIsMember,
-  checkChannelExistOnly
+  checkChannelExistOnly,
+  requireChannelAdmin
 } from '~/middlewares/channel.middlewares'
 const router = Router()
 
@@ -100,7 +100,7 @@ router.get(
   accessTokenValidator,
   validateParams(channelIdSchema),
   channelMemberValidator,
-  canApproveRequestsValidator,
+  requireChannelAdmin,
   asyncHandler(getChannelRequestsController)
 )
 
@@ -137,10 +137,13 @@ router.post(
 )
 
 // cập nhật channel (không cho update type)
+// Chỉ OWNER/ADMIN mới được sửa thông tin kênh (tên, mô tả, category, isPrivate)
 router.patch(
   '/:channelId',
   accessTokenValidator,
   validateParams(channelIdSchema),
+  channelMemberValidator,
+  requireChannelAdmin,
   validate(updateChannelSchema),
   asyncHandler(updateChannelController)
 )
@@ -148,18 +151,24 @@ router.patch(
 // upload ảnh
 router.post('/:id/upload', accessTokenValidator, uploadMessageMiddleware(), asyncHandler(uploadFileMessageController))
 
+// cập nhật theme/nền của channel
+// Theme là tuỳ chỉnh cá nhân (nền/màu đoạn chat) → mọi thành viên đều set được
 router.patch(
   '/:channelId/settings',
   accessTokenValidator,
   validateParams(channelIdSchema),
+  channelMemberValidator,
   validate(updateChannelConfigSchema),
   asyncHandler(updateChannelSettingsController)
 )
 
+// cập nhật biệt danh thành viên
+// Biệt danh là tuỳ chỉnh cá nhân → mọi thành viên đều đặt được cho bất kỳ ai
 router.patch(
   '/:channelId/nicknames',
   accessTokenValidator,
   validateParams(channelIdSchema),
+  channelMemberValidator,
   validate(updateChannelNicknameSchema),
   asyncHandler(updateChannelNicknameController)
 )
@@ -252,7 +261,7 @@ router.post(
   accessTokenValidator,
   validateParams(channelIdAndUserIdParamSchema),
   channelMemberValidator,
-  canApproveRequestsValidator,
+  requireChannelAdmin,
   asyncHandler(approveJoinRequestController)
 )
 
@@ -262,7 +271,7 @@ router.post(
   accessTokenValidator,
   validateParams(channelIdAndUserIdParamSchema),
   channelMemberValidator,
-  canApproveRequestsValidator,
+  requireChannelAdmin,
   asyncHandler(rejectJoinRequestController)
 )
 
