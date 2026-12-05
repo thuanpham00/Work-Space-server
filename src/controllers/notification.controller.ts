@@ -1,16 +1,14 @@
 import { Response } from 'express'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
-import type { NotificationListResponse } from '~/models/responses/notification.response'
+import type { NotificationListResponse, NotificationResponse } from '~/models/responses/notification.response'
 import { emitToUser } from '~/socket/events/utils.events'
 import notificationServices from '~/services/notification.services'
+import { NotificationIdParam, NotificationQuery } from '~/models/schemas/notification.schema'
 
 export const listNotificationsController = async (req: AuthenticatedRequest, res: Response) => {
   const { user_id } = req.decode_authorization as TokenPayload
-  const { page, limit } = req.query as unknown as {
-    page: string
-    limit: string
-  }
+  const { page, limit } = req.query as NotificationQuery
 
   const result = await notificationServices.listNotifications({
     userId: BigInt(user_id),
@@ -28,7 +26,7 @@ export const listNotificationsController = async (req: AuthenticatedRequest, res
 
 export const markNotificationAsReadController = async (req: AuthenticatedRequest, res: Response) => {
   const { user_id } = req.decode_authorization as TokenPayload
-  const { id } = req.params as { id: string }
+  const { id } = req.params as NotificationIdParam
 
   const notification = await notificationServices.markAsRead(BigInt(id), BigInt(user_id))
 
@@ -41,10 +39,12 @@ export const markNotificationAsReadController = async (req: AuthenticatedRequest
     unreadCount
   })
 
-  res.json({
+  const response: ApiResponse<{ notification: NotificationResponse; unreadCount: number }> = {
     message: 'Đánh dấu thông báo đã đọc thành công',
     data: { notification, unreadCount }
-  })
+  }
+
+  res.json(response)
 }
 
 export const markAllNotificationsAsReadController = async (req: AuthenticatedRequest, res: Response) => {
@@ -55,8 +55,10 @@ export const markAllNotificationsAsReadController = async (req: AuthenticatedReq
   // Đồng bộ tab/thiết bị khác của cùng user
   emitToUser(user_id, 'notification_read_all', { unreadCount: 0 })
 
-  res.json({
+  const response: ApiResponse<{ updatedCount: number; unreadCount: number }> = {
     message: 'Đánh dấu toàn bộ thông báo đã đọc thành công',
     data: { updatedCount, unreadCount: 0 }
-  })
+  }
+
+  res.json(response)
 }

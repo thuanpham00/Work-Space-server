@@ -1,11 +1,4 @@
-import { FriendStatusRequest, TokenType } from '~/constants/enum'
-
-export enum UserStatus {
-  ONLINE = 'ONLINE',
-  OFFLINE = 'OFFLINE',
-  AWAY = 'AWAY',
-  BUSY = 'BUSY'
-}
+import { FriendStatusRequest, TokenType, WorkspaceInvitePolicy, WorkMode } from '~/constants/enum'
 
 export interface User {
   id: string
@@ -28,6 +21,8 @@ export interface PrivacySettings {
   showPhone: boolean
   showDateOfBirth: boolean
   showGender: boolean
+  workMode: WorkMode
+  workspaceInvitePolicy: WorkspaceInvitePolicy
 }
 
 export interface TokenPayload {

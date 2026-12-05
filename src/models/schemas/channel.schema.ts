@@ -27,9 +27,8 @@ export const updateChannelSchema = z
 export type UpdateChannelBody = z.infer<typeof updateChannelSchema>
 
 export const updateChannelConfigSchema = z.object({
-  backgroundColor: z.string().optional(),
-  backgroundImage: z.string().optional(),
-  accentColor: z.string().optional()
+  backgroundUrl: z.string().optional(),
+  accent: z.string().optional()
 })
 
 export const updateChannelNicknameSchema = z.object({
@@ -38,3 +37,7 @@ export const updateChannelNicknameSchema = z.object({
     nickname: z.string().trim().min(1, 'Nickname không được để trống').max(100, 'Nickname không được quá 100 ký tự')
   })
 })
+
+export type UpdateChannelConfigBody = z.infer<typeof updateChannelConfigSchema>
+export type UpdateChannelNicknameBody = z.infer<typeof updateChannelNicknameSchema>
+export type ChannelNicknameBody = z.infer<typeof updateChannelNicknameSchema>['nickname']

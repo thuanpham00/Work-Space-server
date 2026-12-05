@@ -10,7 +10,7 @@ import {
 } from '~/constants/enum'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
-import { ChannelNicknameBody, UpdateChannelConfigBody } from '~/models/requests/channel.request'
+import { ChannelNicknameBody, UpdateChannelConfigBody } from '~/models/schemas/channel.schema'
 import { CreateChannelBody, UpdateChannelBody } from '~/models/schemas/channel.schema'
 import databaseServices from './database.services'
 import { AttachmentType } from '~/models/responses/attachment.response'
@@ -429,7 +429,15 @@ class ChannelService {
       type: updatedChannel.type,
       isPrivate: updatedChannel.isPrivate,
       createdAt: updatedChannel.createdAt.toISOString(),
-      updatedAt: updatedChannel.updatedAt.toISOString()
+      updatedAt: updatedChannel.updatedAt.toISOString(),
+      // Giá trị CŨ — controller dùng để biết chính xác field nào thực sự đổi
+      // → chỉ tạo notification khi có thay đổi thật (tránh spam chuông).
+      previous: {
+        name: existingChannel.name,
+        description: existingChannel.description,
+        categoryId: existingChannel.categoryId ? existingChannel.categoryId.toString() : null,
+        isPrivate: existingChannel.isPrivate
+      }
     }
   }
 
@@ -1386,7 +1394,8 @@ class ChannelService {
         channelId: channelId.toString(),
         userId: targetUserId.toString(),
         role: target.role,
-        updatedById: actorId.toString()
+        updatedById: actorId.toString(),
+        changed: false
       }
     }
 
@@ -1402,7 +1411,8 @@ class ChannelService {
       channelId: channelId.toString(),
       userId: targetUserId.toString(),
       role: updated.role,
-      updatedById: actorId.toString()
+      updatedById: actorId.toString(),
+      changed: true
     }
   }
 }

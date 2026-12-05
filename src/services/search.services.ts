@@ -74,10 +74,7 @@ function buildUserWhere(meId: bigint, searchTerm: string): Prisma.UserWhereInput
   return where
 }
 
-function buildChannelWhere(meId: bigint, searchTerm: string): Prisma.ChannelWhereInput {
-  // trừ những channel của chính mình
-  // trừ những channel private
-  // trừ những channel DM
+function buildChannelWhere(searchTerm: string): Prisma.ChannelWhereInput {
   const where: Prisma.ChannelWhereInput = {
     NOT: { OR: [{ type: ChannelType.DM }] },
     isPrivate: false
@@ -181,7 +178,7 @@ class SearchService {
 
     const meIdBig = BigInt(me_id)
     const userWhere = buildUserWhere(meIdBig, searchTerm)
-    const channelWhere = buildChannelWhere(meIdBig, searchTerm)
+    const channelWhere = buildChannelWhere(searchTerm)
 
     if (type === 'users') {
       return this.searchUsersOnly(userWhere, me_id, pageNumber, limitNumber, skip)

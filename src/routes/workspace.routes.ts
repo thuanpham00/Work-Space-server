@@ -1,13 +1,17 @@
 import { Router } from 'express'
 import {
   getWorkspaceDetailController,
+  getWorkspaceMembersTreeController,
   getWorkspaceUserController,
-  updateChannelCreationPolicyController
+  updateWorkspaceController,
+  uploadWorkspaceAvatarController
 } from '~/controllers/workspace.controller'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
-import { asyncHandler, validate } from '~/middlewares/errorHandler.middlewares'
+import { asyncHandler, validate, validateParams } from '~/middlewares/errorHandler.middlewares'
 import { checkActiveMembershipValidator, workspaceOwnerValidator } from '~/middlewares/workspace.middlewares'
-import { updateChannelCreationPolicySchema } from '~/models/schemas/workspace.schema'
+import { uploadMiddleware } from '~/middlewares/upload.middlewares'
+import { updateWorkspaceSchema } from '~/models/schemas/workspace.schema'
+import { workspaceIdParamSchema } from '~/models/schemas/user.schemas'
 import categoryChannelRoutes from '~/routes/categoryChannel.routes'
 
 const router = Router()
@@ -19,17 +23,39 @@ router.get('/', accessTokenValidator, asyncHandler(getWorkspaceUserController))
 router.get(
   '/:workspaceId',
   accessTokenValidator,
+  validateParams(workspaceIdParamSchema),
   checkActiveMembershipValidator,
   asyncHandler(getWorkspaceDetailController)
 )
 
-// owner workspace đổi chính sách tạo channel
-router.patch(
-  '/:workspaceId/channel-creation-policy',
+// lấy cây thành viên theo kênh của workspace (categories → channels → members)
+// CHỈ owner workspace được xem (toàn bộ channel, kể cả private)
+router.get(
+  '/:workspaceId/members-tree',
   accessTokenValidator,
+  validateParams(workspaceIdParamSchema),
   workspaceOwnerValidator,
-  validate(updateChannelCreationPolicySchema),
-  asyncHandler(updateChannelCreationPolicyController)
+  asyncHandler(getWorkspaceMembersTreeController)
+)
+
+// owner workspace cập nhật thông tin workspace (tên, mô tả, avatar, chính sách tạo kênh)
+router.patch(
+  '/:workspaceId',
+  accessTokenValidator,
+  validateParams(workspaceIdParamSchema),
+  workspaceOwnerValidator,
+  validate(updateWorkspaceSchema),
+  asyncHandler(updateWorkspaceController)
+)
+
+// upload ảnh đại diện workspace
+router.post(
+  '/:workspaceId/upload',
+  accessTokenValidator,
+  validateParams(workspaceIdParamSchema),
+  workspaceOwnerValidator,
+  uploadMiddleware(),
+  asyncHandler(uploadWorkspaceAvatarController)
 )
 
 // CRUD category của workspace

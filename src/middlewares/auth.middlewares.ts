@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextFunction, Request, Response } from 'express'
 import { ParamsDictionary } from 'express-serve-static-core'
 import { JsonWebTokenError } from 'jsonwebtoken'
@@ -9,7 +10,7 @@ import { verifyToken } from '~/utils/jwt'
 
 export const accessTokenValidator = async (
   req: Request<ParamsDictionary, any, any>,
-  res: Response,
+  _res: Response,
   next: NextFunction
 ) => {
   const { authorization } = req.headers
@@ -38,7 +39,7 @@ export const accessTokenValidator = async (
   }
 }
 
-export const refreshTokenValidator = async (req: Request, res: Response, next: NextFunction) => {
+export const refreshTokenValidator = async (req: Request, _res: Response, next: NextFunction) => {
   const { refresh_token } = req.cookies
   if (!refresh_token) {
     throw new ErrorWithStatus({

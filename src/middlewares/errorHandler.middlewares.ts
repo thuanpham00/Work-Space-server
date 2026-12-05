@@ -1,8 +1,9 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @typescript-eslint/no-unsafe-function-type */
 import { Request, Response, NextFunction } from 'express'
 import { ErrorWithStatus } from '../constants/errors'
 
-export const errorHandler = (err: any, req: Request, res: Response, next: NextFunction) => {
+export const errorHandler = (err: any, _req: Request, res: Response) => {
   if (err instanceof ErrorWithStatus) {
     res.status(err.status).json({
       message: err.message
@@ -28,11 +29,16 @@ export const errorHandler = (err: any, req: Request, res: Response, next: NextFu
   })
 }
 
-// Middleware validate request body với Zod
+/**
+ * Middleware validate request body với Zod.
+ *
+ * GHI LẠI kết quả đã parse vào `req.body` → giá trị mặc định (`.default()`) của zod
+ * có hiệu lực, và controller nhận đúng kiểu đã được chuẩn hoá (vd `userId` → bigint).
+ */
 export const validate = (schema: any) => {
   return (req: Request, res: Response, next: NextFunction) => {
     try {
-      schema.parse(req.body)
+      req.body = schema.parse(req.body)
       next()
     } catch (error: any) {
       const firstMessage = error.issues?.[0]?.message ?? 'Validation failed'
@@ -44,11 +50,24 @@ export const validate = (schema: any) => {
   }
 }
 
-// Middleware validate query params với Zod
+/**
+ * Middleware validate query params với Zod.
+ *
+ * `req.query` trong Express là getter (readonly) → gán trực tiếp sẽ throw,
+ * nên dùng `Object.defineProperty` để thay thế property (giống `req.query` của Express 5).
+ */
 export const validateQuery = (schema: any) => {
   return (req: Request, res: Response, next: NextFunction) => {
     try {
-      schema.parse(req.query)
+      const parsed = schema.parse(req.query)
+
+      Object.defineProperty(req, 'query', {
+        value: parsed,
+        writable: true,
+        configurable: true,
+        enumerable: true
+      })
+
       next()
     } catch (error: any) {
       const firstMessage = error.issues?.[0]?.message ?? 'Validation failed'
@@ -60,11 +79,23 @@ export const validateQuery = (schema: any) => {
   }
 }
 
-// Middleware validate params với Zod
+/**
+ * Middleware validate params với Zod.
+ *
+ * `req.params` cũng là getter trong Express 5 → dùng `Object.defineProperty` như trên.
+ */
 export const validateParams = (schema: any) => {
   return (req: Request, res: Response, next: NextFunction) => {
     try {
-      schema.parse(req.params)
+      const parsed = schema.parse(req.params)
+
+      Object.defineProperty(req, 'params', {
+        value: parsed,
+        writable: true,
+        configurable: true,
+        enumerable: true
+      })
+
       next()
     } catch (error: any) {
       const firstMessage = error.issues?.[0]?.message ?? 'Validation failed'

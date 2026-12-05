@@ -1,13 +1,15 @@
 import { Request, Response, Router } from 'express'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
-import { asyncHandler } from '~/middlewares/errorHandler.middlewares'
+import { asyncHandler, validate } from '~/middlewares/errorHandler.middlewares'
 import databaseServices from '~/services/database.services'
+import { refreshTokenBodySchema } from '~/models/schemas/user.schemas'
 
 const router = Router()
 
 router.post(
   '/sync-refresh-token',
   accessTokenValidator,
+  validate(refreshTokenBodySchema),
   asyncHandler(async (req: Request, res: Response) => {
     const { refreshToken } = req.body
 
@@ -25,6 +27,7 @@ router.post(
 
 router.post(
   '/sync-remove-refresh-token',
+  validate(refreshTokenBodySchema),
   asyncHandler(async (req: Request, res: Response) => {
     const { refreshToken } = req.body
 

@@ -27,10 +27,12 @@ import {
 } from '~/controllers/channel.controller'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
 import { asyncHandler, validate, validateParams, validateQuery } from '~/middlewares/errorHandler.middlewares'
-import { queryBase } from '~/models/schemas/query.schema'
+import { queryBase, querySearch } from '~/models/schemas/query.schema'
 import {
+  channelIdAndCodeParamSchema,
   channelIdAndUserIdParamSchema,
   channelIdSchema,
+  channelUploadIdSchema,
   inviteUserBodySchema,
   updateChannelMemberRoleSchema
 } from '~/models/schemas/user.schemas'
@@ -110,7 +112,7 @@ router.get(
   '/:channelId/invite-friends',
   accessTokenValidator,
   validateParams(channelIdSchema),
-  validateQuery(queryBase),
+  validateQuery(querySearch),
   channelMemberValidator,
   canManageMembersValidator,
   asyncHandler(getFriendsToInviteController)
@@ -149,7 +151,13 @@ router.patch(
 )
 
 // upload ảnh
-router.post('/:id/upload', accessTokenValidator, uploadMessageMiddleware(), asyncHandler(uploadFileMessageController))
+router.post(
+  '/:id/upload',
+  accessTokenValidator,
+  validateParams(channelUploadIdSchema),
+  uploadMessageMiddleware(),
+  asyncHandler(uploadFileMessageController)
+)
 
 // cập nhật theme/nền của channel
 // Theme là tuỳ chỉnh cá nhân (nền/màu đoạn chat) → mọi thành viên đều set được
@@ -190,7 +198,7 @@ router.post(
 router.patch(
   '/:channelId/link/:code/revoke',
   accessTokenValidator,
-  validateParams(channelIdSchema),
+  validateParams(channelIdAndCodeParamSchema),
   channelMemberValidator,
   canManageMembersValidator,
   asyncHandler(revokeInviteLinkController)

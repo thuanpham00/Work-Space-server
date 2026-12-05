@@ -1,4 +1,4 @@
-import { ChannelMemberRole } from '~/constants/enum'
+import { ChannelMemberRole, WorkspaceMemberRole } from '~/constants/enum'
 import { User } from '~/models/responses/user.responses'
 
 export enum ChannelType {
@@ -19,6 +19,12 @@ export interface Channel {
   updatedAt: string
   members?: ChannelMember[]
   role?: ChannelMemberRole
+  previous?: {
+    name: string | null
+    description: string | null
+    categoryId: string | null
+    isPrivate: boolean
+  }
 }
 
 export interface ChannelConfig {
@@ -65,4 +71,42 @@ export interface ChannelMember {
   avatar: string
   fullName: string
   role: ChannelMemberRole
+}
+
+/**
+ * Trạng thái channel kèm quyền của user hiện tại (route GET /channels/:channelId/status).
+ */
+export interface ChannelStatus {
+  id: string | undefined
+  workspaceId: string | null
+  workspaceName: string | undefined
+  categoryId: string | null
+  name: string | null
+  description: string | null
+  type: string | null
+  isPrivate: boolean | undefined
+  createdAt: string
+  updatedAt: string
+  channelStatus: string | null
+  channelRole: ChannelMemberRole | null
+  workspaceRole: WorkspaceMemberRole | null
+  workspaceOwner: {
+    id: string
+    username: string
+    avatar: string | null
+    fullName: string | null
+  } | null
+  quantityMembers: number
+}
+
+/**
+ * Trạng thái unread của 1 channel (route GET /channels/unread).
+ */
+export interface UnreadChannelItem {
+  workspaceId: string | null
+  channelId: string
+  type: string | null
+  lastMessageId: string | null
+  count: number
+  unread: boolean
 }

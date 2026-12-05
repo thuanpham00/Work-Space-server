@@ -9,10 +9,3 @@ export interface AuthenticatedRequest extends Request {
   channelMember?: { role: ChannelMemberRole; status: MemberStatus }
   channel?: { id: string; workspaceId: string | null; isPrivate: boolean }
 }
-
-export interface GetAllUsersQueryParams {
-  page?: string
-  limit?: string
-  search?: string
-  type?: 'all' | 'users' | 'workspaces'
-}

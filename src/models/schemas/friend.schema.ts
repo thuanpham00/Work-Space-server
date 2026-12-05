@@ -8,3 +8,5 @@ export const friendSchema = z.object({
     .optional(),
   search: z.string().optional()
 })
+
+export type FriendQuery = z.infer<typeof friendSchema>

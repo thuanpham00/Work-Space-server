@@ -13,3 +13,8 @@ export const queryAttachment = queryBase.extend({
 
 export type QueryAttachment = z.infer<typeof queryAttachment>
 
+export const querySearch = queryBase.extend({
+  search: z.string().optional()
+})
+
+export type QuerySearch = z.infer<typeof querySearch>

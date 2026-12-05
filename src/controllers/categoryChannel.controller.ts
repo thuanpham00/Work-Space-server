@@ -10,6 +10,7 @@ import {
   WorkspaceIdParams
 } from '../models/schemas/categoryChannel.schema'
 import categoryChannelServices from '~/services/categoryChannel.services'
+import { emitWorkspaceCategoriesUpdated } from '~/socket/events/workspace.events'
 
 export const getCategoriesByWorkspaceController = async (req: AuthenticatedRequest, res: Response) => {
   const { workspaceId } = req.params as WorkspaceIdParams
@@ -31,6 +32,9 @@ export const createCategoryChannelController = async (req: AuthenticatedRequest,
 
   const category = await categoryChannelServices.createCategoryChannel(BigInt(workspaceId), name)
 
+  // Đồng bộ các TAB / THIẾT BỊ khác của owner: cây thành viên + danh sách chủ đề.
+  await emitWorkspaceCategoriesUpdated({ workspaceId: BigInt(workspaceId) })
+
   const response: ApiResponse<{ category: CategoryChannelResponse }> = {
     message: 'Tạo category thành công',
     data: {
@@ -47,6 +51,8 @@ export const updateCategoryChannelController = async (req: AuthenticatedRequest,
 
   const category = await categoryChannelServices.updateCategoryChannel(BigInt(workspaceId), BigInt(categoryId), data)
 
+  await emitWorkspaceCategoriesUpdated({ workspaceId: BigInt(workspaceId) })
+
   const response: ApiResponse<{ category: CategoryChannelResponse }> = {
     message: 'Cập nhật category thành công',
     data: {
@@ -62,6 +68,8 @@ export const deleteCategoryChannelController = async (req: AuthenticatedRequest,
   const { workspaceId } = req.body as DeleteCategoryChannelBody
 
   await categoryChannelServices.deleteCategoryChannel(BigInt(workspaceId), BigInt(categoryId))
+
+  await emitWorkspaceCategoriesUpdated({ workspaceId: BigInt(workspaceId) })
 
   const response: ApiResponse<null> = {
     message: 'Xóa category thành công'

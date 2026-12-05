@@ -1,5 +1,5 @@
 import { Channel } from '~/models/responses/channel.response'
-import { MemberStatus, WorkspaceMemberRole } from '~/constants/enum'
+import { ChannelMemberRole, MemberStatus, WorkspaceMemberRole } from '~/constants/enum'
 import { ChannelCreationPolicy } from '~/generated/prisma/enums'
 
 export interface WorkspaceMemberItem {
@@ -116,4 +116,43 @@ export interface RevokeInviteLinkResponse {
   code: string
   status: string
   revokedAt: string | null
+}
+
+/**
+ * Cây thành viên theo kênh (route GET /workspaces/:workspaceId/members-tree).
+ *
+ * Cấu trúc: workspace → categories → channels → members.
+ * Mỗi member là 1 user duy nhất (1 user có thể nằm ở nhiều channel).
+ */
+export interface WorkspaceMembersTreeMember {
+  userId: string
+  username: string | null
+  displayName: string | null
+  fullName: string | null
+  avatar: string | null
+  role: ChannelMemberRole
+}
+
+export interface WorkspaceMembersTreeChannel {
+  id: string
+  name: string | null
+  type: string | null
+  isPrivate: boolean
+  categoryId: string | null
+  memberCount: number
+  members: WorkspaceMembersTreeMember[]
+}
+
+export interface WorkspaceMembersTreeCategory {
+  id: string
+  name: string | null
+  position: number
+  channels: WorkspaceMembersTreeChannel[]
+}
+
+export interface WorkspaceMembersTree {
+  workspaceId: string
+  workspaceName: string | null
+  totalChannels: number
+  categories: WorkspaceMembersTreeCategory[]
 }

@@ -138,7 +138,13 @@ export const getUnreadCountForUser = async (
 
 // ============ INVALIDATE ============
 /**
- * Xoá toàn bộ counter của channel (VD: channel bị xoá).
+ * Xoá toàn bộ counter của channel (unread hash `unread:{channelId}`).
+ *
+ * HIỆN TẠI CHƯA ĐƯỢC GỌI Ở ĐÂU — giữ lại để dành cho tính năng xoá channel
+ * sắp tới (chưa có `prisma.channel.delete` trong hệ thống).
+ *
+ * Khi implement xoá channel, nhớ gọi kèm xoá member trong ZSET `unread:active`
+ * (xem `removeActiveChannel` trong file này) để không để lại channel "ma".
  */
 export const invalidateUnread = async (channelId: string | number): Promise<void> => {
   await redis.del(unreadKey(channelId))
@@ -272,6 +278,14 @@ export const reconcileChannel = async (channelId: string): Promise<number> => {
  */
 export const markChannelActive = async (channelId: string | number): Promise<void> => {
   await redis.zadd(activeKey, Date.now(), String(channelId))
+}
+
+/**
+ * Gỡ 1 channel khỏi ZSET `unread:active`.
+ * Dùng khi channel bị xoá (kèm `invalidateUnread`).
+ */
+export const removeActiveChannel = async (channelId: string | number): Promise<void> => {
+  await redis.zrem(activeKey, String(channelId))
 }
 
 /**

@@ -2,7 +2,19 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { signToken, verifyToken } from '~/utils/jwt'
 import databaseServices from './database.services'
-import { FriendStatus, FriendStatusRequest, Gender, MemberStatus, TokenType } from '~/constants/enum'
+import {
+  FriendStatus,
+  FriendStatusRequest,
+  Gender,
+  MemberStatus,
+  TokenType,
+  WorkMode,
+  WorkspaceInvitePolicy
+} from '~/constants/enum'
+import {
+  WorkMode as PrismaWorkMode,
+  WorkspaceInvitePolicy as PrismaWorkspaceInvitePolicy
+} from '~/generated/prisma/enums'
 import { envConfig } from '~/utils/config'
 import { hashPassword } from '~/utils/scripto'
 import { ErrorWithStatus } from '~/constants/errors'
@@ -10,6 +22,7 @@ import httpStatus from '~/constants/httpStatus'
 import { UpdateUserBody } from '~/models/schemas/user.schemas'
 import workspaceServices from '~/services/workspace.services'
 import { ChannelType } from '~/models/responses/channel.response'
+import { PrivacySettings } from '~/models/responses/user.responses'
 
 class UserService {
   private signAccessToken({ user_id }: { user_id: string }) {
@@ -391,22 +404,12 @@ class UserService {
       showPhone: userSetting?.showPhone ?? true,
       showDateOfBirth: userSetting?.showDateOfBirth ?? true,
       showGender: userSetting?.showGender ?? true,
-      workMode: userSetting?.workMode ?? 'ONLINE',
-      workspaceInvitePolicy: userSetting?.workspaceInvitePolicy ?? 'EVERYONE'
+      workMode: (userSetting?.workMode ?? 'ONLINE') as WorkMode,
+      workspaceInvitePolicy: (userSetting?.workspaceInvitePolicy ?? 'EVERYONE') as WorkspaceInvitePolicy
     }
   }
 
-  async updateUserSettings(
-    userId: bigint,
-    settings: {
-      showEmail?: boolean
-      showPhone?: boolean
-      showDateOfBirth?: boolean
-      showGender?: boolean
-      workMode?: 'ONLINE' | 'OFFLINE' | 'BUSY'
-      workspaceInvitePolicy?: 'EVERYONE' | 'FRIENDS_ONLY'
-    }
-  ) {
+  async updateUserSettings(userId: bigint, settings: PrivacySettings) {
     const userSetting = await databaseServices.prisma.userSetting.upsert({
       where: { userId },
       create: {
@@ -415,15 +418,15 @@ class UserService {
         showPhone: settings.showPhone ?? true,
         showDateOfBirth: settings.showDateOfBirth ?? true,
         showGender: settings.showGender ?? true,
-        workMode: settings.workMode ?? 'ONLINE',
-        workspaceInvitePolicy: settings.workspaceInvitePolicy ?? 'EVERYONE'
+        workMode: (settings.workMode ?? WorkMode.ONLINE) as PrismaWorkMode,
+        workspaceInvitePolicy: (settings.workspaceInvitePolicy ?? 'EVERYONE') as PrismaWorkspaceInvitePolicy
       },
       update: {
         ...(settings.showEmail !== undefined && { showEmail: settings.showEmail }),
         ...(settings.showPhone !== undefined && { showPhone: settings.showPhone }),
         ...(settings.showDateOfBirth !== undefined && { showDateOfBirth: settings.showDateOfBirth }),
         ...(settings.showGender !== undefined && { showGender: settings.showGender }),
-        ...(settings.workMode !== undefined && { workMode: settings.workMode }),
+        ...(settings.workMode !== undefined && { workMode: settings.workMode as PrismaWorkMode }),
         ...(settings.workspaceInvitePolicy !== undefined && {
           workspaceInvitePolicy: settings.workspaceInvitePolicy
         })
@@ -435,8 +438,8 @@ class UserService {
       showPhone: userSetting.showPhone,
       showDateOfBirth: userSetting.showDateOfBirth,
       showGender: userSetting.showGender,
-      workMode: userSetting.workMode,
-      workspaceInvitePolicy: userSetting.workspaceInvitePolicy
+      workMode: userSetting.workMode as WorkMode,
+      workspaceInvitePolicy: userSetting.workspaceInvitePolicy as WorkspaceInvitePolicy
     }
   }
 }

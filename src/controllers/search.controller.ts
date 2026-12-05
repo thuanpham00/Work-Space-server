@@ -1,13 +1,14 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { Request, Response } from 'express'
 import { ParamsDictionary } from 'express-serve-static-core'
-import { GetAllUsersQueryParams } from '~/models/requests/user.requests'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { searchService, SearchType } from '~/services/search.services'
 import { MemberStatus } from '~/constants/enum'
+import { SearchQuery } from '~/models/schemas/search.schema'
 
 const VALID_TYPES: ReadonlyArray<SearchType> = ['all', 'users', 'channels']
 
-type SearchResultItem =
+export type SearchResultItem =
   | {
       id: string
       email: string
@@ -36,10 +37,7 @@ type SearchResultItem =
       channelMemberStatus: MemberStatus | null
     }
 
-export const getSearchController = async (
-  req: Request<ParamsDictionary, any, any, GetAllUsersQueryParams>,
-  res: Response
-) => {
+export const getSearchController = async (req: Request<ParamsDictionary, any, any, SearchQuery>, res: Response) => {
   const { page, limit, search, type } = req.query
   const { user_id: me_id } = req.decode_authorization as TokenPayload
 
@@ -47,9 +45,9 @@ export const getSearchController = async (
     type && (VALID_TYPES as readonly string[]).includes(type as string) ? (type as SearchType) : 'all'
 
   const result = await searchService.searchAll(
-    page as string,
-    limit as string,
-    search as string,
+    String(page),
+    String(limit),
+    search ?? '',
     me_id as string,
     normalizedType
   )

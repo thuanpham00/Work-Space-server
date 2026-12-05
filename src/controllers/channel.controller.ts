@@ -5,22 +5,38 @@ import httpStatus from '~/constants/httpStatus'
 import { ChannelMemberRole } from '~/constants/enum'
 import { getUploadedFile } from '~/middlewares/upload.middlewares'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
-import { Channel, ChannelRequestItem } from '~/models/responses/channel.response'
+import {
+  Channel,
+  ChannelConfig,
+  ChannelMemberNickname,
+  ChannelRequestItem,
+  ChannelStatus,
+  UnreadChannelItem
+} from '~/models/responses/channel.response'
 import { Message } from '~/models/responses/message.response'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { CreateChannelBody, UpdateChannelBody } from '~/models/schemas/channel.schema'
-import { QueryAttachment, QueryBase } from '~/models/schemas/query.schema'
+import { QueryAttachment, QueryBase, QuerySearch } from '~/models/schemas/query.schema'
 import channelServices from '~/services/channel.services'
 import fs from 'fs'
 import r2Services from '~/services/r2.services'
-import { UpdateChannelConfigBody, UpdateChannelNicknameBody } from '~/models/requests/channel.request'
 import { Socket_Room } from '~/socket/utils'
 import { io } from '~/socket/socket'
 import { Attachment } from '~/models/responses/attachment.response'
 import { InviteLinkData } from '~/models/responses/workspace.response'
 import { FriendToInviteChannel } from '~/models/responses/friend.responses'
-import { InviteUserBody, UpdateChannelMemberRoleBody } from '~/models/schemas/user.schemas'
 import {
+  ChannelIdAndCodeParams,
+  ChannelIdAndUserIdParams,
+  ChannelIdParams,
+  ChannelUploadIdParams,
+  InviteUserBody,
+  UpdateChannelMemberRoleBody
+} from '~/models/schemas/user.schemas'
+import { UpdateChannelConfigBody, UpdateChannelNicknameBody } from '~/models/schemas/channel.schema'
+import { CreateInviteLinkBody } from '~/models/schemas/workspace.schema'
+import {
+  emitChannelCreated,
   emitChannelMembersUpdated,
   notifyChannelInviteAccepted,
   notifyChannelInviteRejected,
@@ -28,14 +44,16 @@ import {
   notifyChannelInvited,
   notifyChannelJoinApproved,
   notifyChannelJoinRejected,
+  notifyChannelMemberRoleUpdated,
   notifyChannelRequestCancelled,
-  notifyChannelRequestSent
+  notifyChannelRequestSent,
+  notifyChannelUpdated
 } from '~/socket/events/channel.events'
 
 export const uploadFileMessageController = async (req: AuthenticatedRequest, res: Response) => {
   const uploadedFile = getUploadedFile(req, 'file')
   const buffer = fs.readFileSync(uploadedFile.filepath)
-  const channelId = req.params.id
+  const { id: channelId } = req.params as ChannelUploadIdParams
   const link = `channel/${channelId}`
 
   const result = await r2Services.uploadFileMessage(buffer, link, {
@@ -52,19 +70,13 @@ export const uploadFileMessageController = async (req: AuthenticatedRequest, res
 }
 
 export const updateChannelSettingsController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id: userId } = req.decode_authorization as TokenPayload
-  const { backgroundColor, backgroundUrl, accent } = req.body as UpdateChannelConfigBody
-
-  const payload = {
-    backgroundColor: backgroundColor,
-    backgroundUrl: backgroundUrl,
-    accent: accent
-  }
+  const { backgroundUrl, accent } = req.body as UpdateChannelConfigBody
 
   const { channelConfig, configMessage } = await channelServices.updateChannelConfig(
     BigInt(channelId),
-    payload,
+    { backgroundUrl, accent },
     BigInt(userId)
   )
 
@@ -73,16 +85,18 @@ export const updateChannelSettingsController = async (req: AuthenticatedRequest,
   }) // cập nhật cấu hình channel
   io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage) // cập nhật tin nhắn
 
-  res.json({
+  const response: ApiResponse<{ channelConfig: ChannelConfig }> = {
     message: 'Cập nhật cấu hình channel thành công',
     data: {
-      channelConfig
+      channelConfig: channelConfig as unknown as ChannelConfig
     }
-  })
+  }
+
+  res.json(response)
 }
 
 export const updateChannelNicknameController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id: userId } = req.decode_authorization as TokenPayload
   const { nickname } = req.body as UpdateChannelNicknameBody
 
@@ -97,17 +111,25 @@ export const updateChannelNicknameController = async (req: AuthenticatedRequest,
   }) // cập nhật nickname channel
   io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage) // cập nhật tin nhắn
 
-  res.json({
+  const response: ApiResponse<{ channelNickname: ChannelMemberNickname }> = {
     message: 'Cập nhật nickname channel thành công',
     data: {
-      channelNickname
+      channelNickname: channelNickname as unknown as ChannelMemberNickname
     }
-  })
+  }
+
+  res.json(response)
 }
 
 export const createChannelController = async (req: AuthenticatedRequest, res: Response) => {
   const { user_id } = req.decode_authorization as TokenPayload
   const channel = await channelServices.createChannel(req.body as CreateChannelBody, BigInt(user_id))
+
+  await emitChannelCreated({
+    channelId: BigInt(channel.id),
+    workspaceId: BigInt(channel.workspaceId as string),
+    creatorId: BigInt(user_id)
+  })
 
   const response: ApiResponse<{ channel: Channel }> = {
     message: 'Tạo channel thành công',
@@ -120,13 +142,47 @@ export const createChannelController = async (req: AuthenticatedRequest, res: Re
 }
 
 export const updateChannelController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
+  const { user_id: actorId } = req.decode_authorization as TokenPayload
   const channel = await channelServices.updateChannel(BigInt(channelId), req.body as UpdateChannelBody)
 
-  emitChannelMembersUpdated({
-    channelId: BigInt(channelId),
-    eventName: 'channel_updated'
-  })
+  // So sánh giá trị CŨ vs MỚI để biết chính xác field nào thực sự đổi
+  // → chỉ tạo notification khi có thay đổi thật (tránh spam chuông).
+  const previous = channel.previous
+  const privacyChanged = previous.isPrivate !== channel.isPrivate
+
+  const changedFields: string[] = []
+  if (previous.name !== channel.name) changedFields.push('name')
+  if (previous.description !== channel.description) changedFields.push('description')
+  if (previous.categoryId !== channel.categoryId) changedFields.push('categoryId')
+
+  // Ưu tiên nhánh đổi RIÊNG TƯ (đổi quyền → thông tin quan trọng hơn).
+  const action: 'privacy_updated' | 'info_updated' | null = privacyChanged
+    ? 'privacy_updated'
+    : changedFields.length > 0
+      ? 'info_updated'
+      : null
+
+  if (action) {
+    // `notifyChannelUpdated` tự:
+    //  - tạo notification cho toàn bộ member ACTIVE (trừ actor)
+    //  - emit socket `channel_updated` cho toàn bộ member (kể cả actor) → UI cập nhật
+    await notifyChannelUpdated({
+      channelId: BigInt(channelId),
+      actorId: BigInt(actorId),
+      action,
+      // Luôn truyền `isPrivate` thật của channel (kể cả nhánh info) vì client
+      // dùng nó để đồng bộ store `updateChannelMeta` (icon 🔒/Hash).
+      isPrivate: channel.isPrivate,
+      changedFields: privacyChanged ? [] : changedFields
+    })
+  } else {
+    // Không có field nào đổi (bấm "Lưu" mà không sửa gì) → chỉ sync UI, không tạo noti.
+    await emitChannelMembersUpdated({
+      channelId: BigInt(channelId),
+      eventName: 'channel_updated'
+    })
+  }
 
   const response: ApiResponse<{ channel: Channel }> = {
     message: 'Cập nhật channel thành công',
@@ -139,9 +195,9 @@ export const updateChannelController = async (req: AuthenticatedRequest, res: Re
 }
 
 export const createInviteLinkController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload
-  const { ttlSeconds } = req.body as { ttlSeconds?: number | null }
+  const { ttlSeconds } = req.body as CreateInviteLinkBody
 
   if (!channelId || !user_id) {
     throw new ErrorWithStatus({
@@ -150,7 +206,7 @@ export const createInviteLinkController = async (req: AuthenticatedRequest, res:
     })
   }
 
-  const invite = await channelServices.createInviteLink(BigInt(channelId as string), BigInt(user_id), ttlSeconds)
+  const invite = await channelServices.createInviteLink(BigInt(channelId), BigInt(user_id), ttlSeconds)
 
   const response: ApiResponse<{
     code: string
@@ -171,7 +227,7 @@ export const createInviteLinkController = async (req: AuthenticatedRequest, res:
 }
 
 export const revokeInviteLinkController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId, code } = req.params
+  const { channelId, code } = req.params as ChannelIdAndCodeParams
   const { user_id } = req.decode_authorization as TokenPayload
 
   if (!channelId || !code || !user_id) {
@@ -181,15 +237,7 @@ export const revokeInviteLinkController = async (req: AuthenticatedRequest, res:
     })
   }
 
-  const codeRaw = Array.isArray(code) ? code[0] : code
-  if (!codeRaw) {
-    throw new ErrorWithStatus({
-      message: 'Thiếu code',
-      status: httpStatus.BAD_REQUESTED
-    })
-  }
-
-  const invite = await channelServices.revokeInviteLink(BigInt(channelId as string), codeRaw, BigInt(user_id))
+  const invite = await channelServices.revokeInviteLink(BigInt(channelId), code, BigInt(user_id))
 
   const response: ApiResponse<{ code: string; status: string; revokedAt: string | null }> = {
     message: 'Thu hồi link thành công',
@@ -204,7 +252,7 @@ export const revokeInviteLinkController = async (req: AuthenticatedRequest, res:
 }
 
 export const getChannelMessagesController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { page, limit } = req.query as QueryBase
 
   const { messages, total } = await channelServices.getMessagesForDM(BigInt(channelId), Number(limit), Number(page))
@@ -223,7 +271,7 @@ export const getChannelMessagesController = async (req: AuthenticatedRequest, re
 }
 
 export const getChannelAttachmentsController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { page, limit, type } = req.query as QueryAttachment
 
   const { resAttachments, total } = await channelServices.getAttachmentsForChannel(
@@ -247,48 +295,54 @@ export const getChannelAttachmentsController = async (req: AuthenticatedRequest,
 }
 
 export const getChannelStatusController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id: userId } = req.decode_authorization as TokenPayload
 
   const { channel } = await channelServices.getChannelStatus(BigInt(channelId), BigInt(userId))
 
-  res.json({
+  const response: ApiResponse<{ channel: ChannelStatus }> = {
     message: 'Lấy trạng thái channel thành công',
     data: {
-      channel
+      channel: channel as ChannelStatus
     }
-  })
+  }
+
+  res.json(response)
 }
 
 export const getChannelDetailController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
 
   const channel = await channelServices.getChannelDetail(BigInt(channelId))
 
-  res.json({
+  const response: ApiResponse<{ channel: Channel }> = {
     message: 'Lấy chi tiết channel thành công',
     data: {
-      channel
+      channel: channel as unknown as Channel
     }
-  })
+  }
+
+  res.json(response)
 }
 
 export const getUnreadChannelController = async (req: AuthenticatedRequest, res: Response) => {
   const { user_id } = req.decode_authorization as TokenPayload
   const unreadFriends = await channelServices.getUnreadChannel(BigInt(user_id))
 
-  res.json({
+  const response: ApiResponse<{ unreadFriends: UnreadChannelItem[] }> = {
     message: 'Lấy trạng thái unread của channel thành công',
     data: {
-      unreadFriends
+      unreadFriends: unreadFriends as UnreadChannelItem[]
     }
-  })
+  }
+
+  res.json(response)
 }
 
 export const getActiveInviteLinkController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params
+  const { channelId } = req.params as ChannelIdParams
 
-  const data = await channelServices.getActiveInviteLink(BigInt(channelId as string))
+  const data = await channelServices.getActiveInviteLink(BigInt(channelId))
 
   const response: ApiResponse<InviteLinkData> = {
     message: data ? 'OK' : 'Channel chưa có link mời đang hoạt động',
@@ -299,9 +353,9 @@ export const getActiveInviteLinkController = async (req: AuthenticatedRequest, r
 }
 
 export const getChannelRequestsController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params
+  const { channelId } = req.params as ChannelIdParams
 
-  const requests = await channelServices.getChannelRequests(BigInt(channelId as string))
+  const requests = await channelServices.getChannelRequests(BigInt(channelId))
 
   const inviteCount = requests.filter((r) => r.type === 'invite').length
   const joinCount = requests.filter((r) => r.type === 'join').length
@@ -315,9 +369,9 @@ export const getChannelRequestsController = async (req: AuthenticatedRequest, re
 }
 
 export const getFriendsToInviteController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload
-  const { page, limit, search } = req.query as QueryBase & { search?: string }
+  const { page, limit, search } = req.query as QuerySearch
 
   const data = await channelServices.getFriendsToInviteChannel(
     BigInt(user_id),
@@ -348,7 +402,7 @@ export const getFriendsToInviteController = async (req: AuthenticatedRequest, re
 }
 
 export const requestJoinChannelController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.requestJoinChannel(BigInt(channelId), BigInt(user_id))
@@ -372,7 +426,7 @@ export const requestJoinChannelController = async (req: AuthenticatedRequest, re
 }
 
 export const cancelJoinRequestController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.cancelJoinRequest(BigInt(channelId), BigInt(user_id))
@@ -396,7 +450,7 @@ export const cancelJoinRequestController = async (req: AuthenticatedRequest, res
 }
 
 export const inviteUserToChannelController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload // người mời
   const { userId } = req.body as InviteUserBody // người được mời
 
@@ -424,7 +478,7 @@ export const inviteUserToChannelController = async (req: AuthenticatedRequest, r
 }
 
 export const revokeInviteController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId, userId } = req.params as { channelId: string; userId: string }
+  const { channelId, userId } = req.params as ChannelIdAndUserIdParams
   const { user_id } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.revokeInvite(BigInt(channelId), BigInt(userId), BigInt(user_id))
@@ -450,7 +504,7 @@ export const revokeInviteController = async (req: AuthenticatedRequest, res: Res
 }
 
 export const acceptInviteController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.acceptInvite(BigInt(channelId), BigInt(user_id))
@@ -474,7 +528,7 @@ export const acceptInviteController = async (req: AuthenticatedRequest, res: Res
 }
 
 export const rejectInviteController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId } = req.params as { channelId: string }
+  const { channelId } = req.params as ChannelIdParams
   const { user_id } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.rejectInvite(BigInt(channelId), BigInt(user_id))
@@ -498,7 +552,7 @@ export const rejectInviteController = async (req: AuthenticatedRequest, res: Res
 }
 
 export const approveJoinRequestController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId, userId } = req.params as { channelId: string; userId: string }
+  const { channelId, userId } = req.params as ChannelIdAndUserIdParams
   const { user_id: adminId } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.approveJoinRequest(BigInt(channelId), BigInt(userId), BigInt(adminId))
@@ -523,7 +577,7 @@ export const approveJoinRequestController = async (req: AuthenticatedRequest, re
 }
 
 export const rejectJoinRequestController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId, userId } = req.params as { channelId: string; userId: string }
+  const { channelId, userId } = req.params as ChannelIdAndUserIdParams
   const { user_id: adminId } = req.decode_authorization as TokenPayload
 
   const result = await channelServices.rejectJoinRequest(BigInt(channelId), BigInt(userId), BigInt(adminId))
@@ -548,7 +602,7 @@ export const rejectJoinRequestController = async (req: AuthenticatedRequest, res
 }
 
 export const updateChannelMemberRoleController = async (req: AuthenticatedRequest, res: Response) => {
-  const { channelId, userId } = req.params as { channelId: string; userId: string }
+  const { channelId, userId } = req.params as ChannelIdAndUserIdParams
   const { role } = req.body as UpdateChannelMemberRoleBody
   const { user_id: actorId } = req.decode_authorization as TokenPayload
 
@@ -563,6 +617,15 @@ export const updateChannelMemberRoleController = async (req: AuthenticatedReques
     channelId: BigInt(channelId),
     eventName: 'channel_member_role_updated'
   })
+
+  if (result.changed) {
+    await notifyChannelMemberRoleUpdated({
+      channelId: BigInt(channelId),
+      targetUserId: BigInt(userId),
+      actorId: BigInt(actorId),
+      newRole: role as ChannelMemberRole
+    })
+  }
 
   const response: ApiResponse<typeof result> = {
     message: 'Cập nhật vai trò thành viên channel thành công',

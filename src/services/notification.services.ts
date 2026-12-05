@@ -70,30 +70,6 @@ class NotificationService {
     }
   }
 
-  async createManyNotifications(userIds: bigint[], input: Omit<CreateNotificationBody, 'userId'>): Promise<number> {
-    if (userIds.length === 0) return 0
-
-    try {
-      const result = await databaseServices.prisma.notification.createMany({
-        data: userIds.map((userId) => ({
-          userId,
-          type: input.type,
-          title: input.title,
-          body: input.body ?? null,
-          actorId: input.actorId ?? null,
-          channelId: input.channelId ?? null,
-          workspaceId: input.workspaceId ?? null,
-          metadata: (input.metadata ?? undefined) as any
-        }))
-      })
-
-      return result.count
-    } catch (err) {
-      console.error('[notification.services] createManyNotifications thất bại:', err)
-      return 0
-    }
-  }
-
   async listNotifications(params: ListNotificationsParams): Promise<NotificationListResponse> {
     const { userId, page, limit } = params
 

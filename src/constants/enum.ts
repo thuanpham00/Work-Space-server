@@ -3,11 +3,6 @@ export enum TokenType {
   RefreshToken
 }
 
-export enum MediaType {
-  Image,
-  Video
-}
-
 export enum ChannelType {
   TEXT = 'TEXT',
   VOICE = 'VOICE',
@@ -42,12 +37,8 @@ export enum ChannelCreationPolicy {
 export enum WorkMode {
   ONLINE = 'ONLINE',
   OFFLINE = 'OFFLINE',
-  AWAY = 'AWAY',
   BUSY = 'BUSY'
 }
-
-export const UserStatus = WorkMode
-export type UserStatus = WorkMode
 
 export enum MessageType {
   TEXT = 'TEXT',
@@ -86,6 +77,11 @@ export enum NotificationType {
   CHANNEL_REQUEST_APPROVED = 'CHANNEL_REQUEST_APPROVED',
   CHANNEL_REQUEST_REJECTED = 'CHANNEL_REQUEST_REJECTED',
   CHANNEL_REQUEST_SENT = 'CHANNEL_REQUEST_SENT',
+  CHANNEL_ROLE_GRANTED = 'CHANNEL_ROLE_GRANTED',
+  CHANNEL_ROLE_REVOKED = 'CHANNEL_ROLE_REVOKED',
+  CHANNEL_PRIVACY_UPDATED = 'CHANNEL_PRIVACY_UPDATED',
+  CHANNEL_INFO_UPDATED = 'CHANNEL_INFO_UPDATED',
+  WORKSPACE_POLICY_UPDATED = 'WORKSPACE_POLICY_UPDATED',
   FRIEND_REQUEST = 'FRIEND_REQUEST',
   FRIEND_REQUEST_ACCEPTED = 'FRIEND_REQUEST_ACCEPTED',
   MENTION = 'MENTION',

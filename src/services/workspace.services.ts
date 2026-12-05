@@ -5,10 +5,16 @@ import { ChannelCreationPolicy } from '~/generated/prisma/enums'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import { Channel, ChannelInviteStatus } from '~/models/responses/channel.response'
-import { type Workspace as WorkspaceResponse, type WorkspaceCategory } from '~/models/responses/workspace.response'
+import {
+  type Workspace as WorkspaceResponse,
+  type WorkspaceCategory,
+  type WorkspaceMembersTree,
+  type WorkspaceMembersTreeCategory
+} from '~/models/responses/workspace.response'
 import databaseServices from '~/services/database.services'
 import { invalidateChannelPermissionContext } from '~/services/redis.services'
 import { generateUniqueInviteCode } from '~/utils/utils'
+import type { UpdateWorkspaceBody } from '~/models/schemas/workspace.schema'
 
 class Workspace {
   async createWorkspaceForUser(
@@ -271,13 +277,159 @@ class Workspace {
     }
   }
 
-  async updateChannelCreationPolicy(
+  /**
+   * Cây thành viên theo kênh của workspace.
+   *
+   * CHỈ OWNER WORKSPACE được xem.
+   * - Owner xem được TẤT CẢ channel (kể cả private) và toàn bộ member.
+   * - Member thường bị từ chối (403) — UI cũng chỉ hiển thị mục này cho owner.
+   *
+   * Chỉ lấy member ACTIVE của từng channel (không tính PENDING, LEFT hay BANNED).
+   */
+  async getWorkspaceMembersTree(workspaceId: bigint, userId: bigint): Promise<WorkspaceMembersTree> {
+    const workspace = await databaseServices.prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: {
+        id: true,
+        name: true,
+        ownerId: true,
+        members: {
+          where: { userId, status: MemberStatus.ACTIVE },
+          select: { role: true }
+        }
+      }
+    })
+
+    if (!workspace) {
+      throw new ErrorWithStatus({
+        message: 'Workspace không tồn tại',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    const member = workspace.members[0]
+    const isOwner = workspace.ownerId === userId || (member?.role as WorkspaceMemberRole) === WorkspaceMemberRole.OWNER
+
+    if (!isOwner) {
+      throw new ErrorWithStatus({
+        message: 'Chỉ owner workspace được xem danh sách thành viên',
+        status: httpStatus.FORBIDDEN
+      })
+    }
+
+    const categories = await databaseServices.prisma.categoryChannel.findMany({
+      where: { workspaceId },
+      orderBy: { position: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        position: true,
+        channels: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            isPrivate: true,
+            categoryId: true,
+            members: {
+              where: { status: MemberStatus.ACTIVE },
+              orderBy: { joinedAt: 'asc' },
+              select: {
+                role: true,
+                joinedAt: true,
+                user: {
+                  select: {
+                    id: true,
+                    username: true,
+                    displayName: true,
+                    fullName: true,
+                    avatar: true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+
+    let totalChannels = 0
+
+    const mappedCategories: WorkspaceMembersTreeCategory[] = categories.map((category) => {
+      // Owner xem được tất cả channel (kể cả private) → không filter.
+      const visibleChannels = category.channels
+
+      totalChannels += visibleChannels.length
+
+      const mappedChannels = visibleChannels.map((channel) => {
+        const members = channel.members.map((m) => {
+          const member = {
+            userId: m.user.id.toString(),
+            username: m.user.username,
+            displayName: m.user.displayName,
+            fullName: m.user.fullName,
+            avatar: m.user.avatar,
+            role: m.role as ChannelMemberRole
+          }
+
+          return member
+        })
+
+        return {
+          id: channel.id.toString(),
+          name: channel.name,
+          type: channel.type,
+          isPrivate: channel.isPrivate,
+          categoryId: channel.categoryId ? channel.categoryId.toString() : null,
+          memberCount: members.length,
+          members
+        }
+      })
+
+      return {
+        id: category.id.toString(),
+        name: category.name,
+        position: category.position,
+        channels: mappedChannels
+      }
+    })
+
+    return {
+      workspaceId: workspace.id.toString(),
+      workspaceName: workspace.name,
+      totalChannels,
+      categories: mappedCategories
+    }
+  }
+
+  async updateWorkspace(
     workspaceId: bigint,
-    policy: ChannelCreationPolicy
-  ): Promise<WorkspaceResponse | null> {
+    payload: UpdateWorkspaceBody
+  ): Promise<(WorkspaceResponse & { previousPolicy: ChannelCreationPolicy | null }) | null> {
+    const existingWorkspace = await databaseServices.prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { channelCreationPolicy: true }
+    })
+
+    if (!existingWorkspace) {
+      throw new ErrorWithStatus({
+        message: 'Workspace không tồn tại',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    // Chỉ set field có mặt trong payload → không ghi đè field user không gửi.
+    const data: any = {}
+    if (payload.name !== undefined) data.name = payload.name
+    if (payload.description !== undefined) data.description = payload.description
+    // `avatar: ""` → set null (xoá ảnh đại diện)
+    if (payload.avatar !== undefined) data.avatar = payload.avatar === '' ? null : payload.avatar
+    if (payload.policy !== undefined) data.channelCreationPolicy = payload.policy
+
     const workspace = await databaseServices.prisma.workspace.update({
       where: { id: workspaceId },
-      data: { channelCreationPolicy: policy },
+      data,
       select: {
         id: true,
         name: true,
@@ -299,7 +451,8 @@ class Workspace {
       avatar: workspace.avatar ? workspace.avatar : null,
       createdAt: workspace.createdAt.toISOString(),
       updatedAt: workspace.updatedAt.toISOString(),
-      role: WorkspaceMemberRole.OWNER
+      role: WorkspaceMemberRole.OWNER,
+      previousPolicy: existingWorkspace.channelCreationPolicy as ChannelCreationPolicy
     }
   }
 }

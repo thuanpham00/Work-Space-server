@@ -1,9 +1,9 @@
 import databaseServices from '~/services/database.services'
-import { ChannelMemberRole, MemberStatus, NotificationType } from '~/constants/enum'
+import { ChannelMemberRole, MemberStatus, NotificationType, WorkspaceMemberRole } from '~/constants/enum'
 import notificationServices from '~/services/notification.services'
 import { ChannelInviteStatus } from '~/models/responses/channel.response'
 import { emitToUser, pushNotification } from '~/socket/events/utils.events'
-import { getUserBrief } from '~/services/redis.services'
+import { getChannelPermissionContext, getUserBrief } from '~/services/redis.services'
 
 export interface ChannelEventBase {
   channelId: string
@@ -79,13 +79,6 @@ export interface ChannelRequestCancelledPayload extends ChannelEventBase {
   status: 'CANCELED'
   action: 'cancelled'
   actorId: string
-}
-
-/** Membership trong workspace thay đổi → sidebar cần refresh */
-export interface WorkspaceUpdatedPayload {
-  workspaceId: string
-  channelId: string
-  reason: 'joined' | 'left'
 }
 
 /**
@@ -187,6 +180,89 @@ export const emitChannelMembersUpdated = async (params: { channelId: bigint; eve
   }
 
   return count
+}
+
+/**
+ * Flow: Người dùng tạo kênh mới trong workspace.
+ *
+ * → Emit `channel_created` cho:
+ *   1. Người tạo (`creatorId`): sidebar của họ phải hiện kênh mới ngay
+ *      (`GET /workspaces/:id` chỉ trả channel mà user là member ACTIVE).
+ *   2. OWNER(s) workspace: cây "Tổng thành viên" hiển thị **toàn bộ** channel
+ *      của workspace (kể cả kênh họ chưa join) → cũng phải refresh.
+ *
+ * Vì sao KHÔNG emit cho member thường:
+ * - `GET /workspaces/:id` lọc channel theo `members.length > 0` với member = chính user
+ *   → member thường vẫn KHÔNG thấy kênh mới cho tới khi join → invalidate vô ích.
+ *
+ * Không tạo notification: kênh mới không ảnh hưởng quyền của ai đang có.
+ */
+export const emitChannelCreated = async (params: {
+  channelId: bigint
+  workspaceId: bigint
+  creatorId: bigint
+}): Promise<void> => {
+  try {
+    const [workspace, ownerMembers] = await Promise.all([
+      databaseServices.prisma.workspace.findUnique({
+        where: { id: params.workspaceId },
+        select: { ownerId: true }
+      }),
+      databaseServices.prisma.workspaceMember.findMany({
+        where: {
+          workspaceId: params.workspaceId,
+          role: WorkspaceMemberRole.OWNER,
+          status: MemberStatus.ACTIVE
+        },
+        select: { userId: true }
+      })
+    ])
+
+    // Người tạo + owner(s) workspace.
+    const targets = new Set<bigint>(ownerMembers.map((m) => m.userId))
+    if (workspace?.ownerId) targets.add(workspace.ownerId)
+    targets.add(params.creatorId)
+
+    for (const userId of targets) {
+      emitToUser(userId, 'channel_created', {
+        channelId: params.channelId.toString(),
+        workspaceId: params.workspaceId.toString()
+      })
+    }
+  } catch (err) {
+    console.error('[channel.events] emitChannelCreated thất bại:', err)
+  }
+}
+
+const getChannelRole = async (
+  channelId: string | number | bigint | null,
+  userId: bigint | string | number
+): Promise<ChannelMemberRole | null> => {
+  if (channelId === null || channelId === undefined) return null
+
+  const context = await getChannelPermissionContext(channelId, userId)
+  return context?.member?.role ?? null
+}
+
+const getWorkspaceRole = async (
+  workspaceId: string | number | bigint | null,
+  userId: bigint | string | number
+): Promise<WorkspaceMemberRole | null> => {
+  if (workspaceId === null || workspaceId === undefined) return null
+
+  const member = await databaseServices.prisma.workspaceMember.findUnique({
+    where: {
+      workspaceId_userId: {
+        workspaceId: BigInt(workspaceId),
+        userId: BigInt(userId)
+      }
+    },
+    select: { role: true, status: true }
+  })
+
+  if (!member || member.status !== MemberStatus.ACTIVE) return null
+
+  return member.role as WorkspaceMemberRole
 }
 
 const getChannelContext = async (channelId: bigint): Promise<ChannelEventBase> => {
@@ -639,5 +715,197 @@ export const notifyChannelJoinRejected = async (params: {
     })
   } catch (err) {
     console.error('[channel.events] notifyChannelJoinRejected thất bại:', err)
+  }
+}
+
+/**
+ * Lấy toàn bộ member ACTIVE trong channel (kèm role của chính user đó).
+ *
+ * Dùng cho notification gửi tới TẤT CẢ member (đổi thông tin / đổi riêng tư kênh).
+ */
+const getChannelActiveMembers = async (channelId: bigint): Promise<{ userId: bigint; role: ChannelMemberRole }[]> => {
+  const members = await databaseServices.prisma.channelMember.findMany({
+    where: {
+      channelId,
+      status: MemberStatus.ACTIVE
+    },
+    select: { userId: true, role: true }
+  })
+
+  return members.map((m) => ({ userId: m.userId, role: m.role as ChannelMemberRole }))
+}
+
+/**
+ * Flow: Admin cập nhật thông tin kênh (tên / mô tả / category) hoặc đổi riêng tư (public ↔ private).
+ *
+ * → Tất cả member ACTIVE của channel nhận 1 dòng notification trong chuông
+ *   + socket `channel_updated` (mở rộng payload với `action` để client biết
+ *   đây là đổi quyền hay đổi thông tin → toast tương ứng).
+ *
+ * Vì sao dùng `Promise.all` + `pushNotification` từng user
+ * - `metadata` cần `workspaceRole` / `channelRole` RIÊNG của từng người (khác nhau theo user)
+ *   → dùng để `NotificationBell` nhảy vào đúng kênh với đúng quyền (như flow A1/A2).
+ * - Số lượng query phụ vẫn O(1): lấy `workspaceRole` của toàn bộ member bằng 1 query.
+ *
+ * Vì sao loại trừ chính actor khỏi notification:
+ * - Người vừa bấm "Lưu" đã tự thấy thay đổi ngay trên UI → báo lại chỉ gây nhiễu.
+ *   (Socket vẫn emit cho actor để UI của chính họ cập nhật.)
+ */
+export const notifyChannelUpdated = async (params: {
+  channelId: bigint
+  actorId: bigint
+  /** `privacy_updated` = đổi public ↔ private · `info_updated` = đổi tên / mô tả / category */
+  action: 'privacy_updated' | 'info_updated'
+  /** Trạng thái riêng tư MỚI của channel (dùng cho cả 2 nhánh) */
+  isPrivate: boolean
+  /** Danh sách field đã đổi (chỉ dùng khi `action = 'info_updated'`) */
+  changedFields?: string[]
+}): Promise<void> => {
+  try {
+    const [ctx, actor, members] = await Promise.all([
+      getChannelContext(params.channelId),
+      getUserBrief(params.actorId),
+      getChannelActiveMembers(params.channelId)
+    ])
+
+    if (members.length === 0) return
+
+    const isPrivacy = params.action === 'privacy_updated'
+    const channelLabel = ctx.channelName ?? 'kênh chat'
+
+    const title = isPrivacy
+      ? params.isPrivate
+        ? `${channelLabel} đã chuyển sang riêng tư`
+        : `${channelLabel} đã chuyển sang công khai`
+      : `${channelLabel} đã được cập nhật`
+
+    const body = isPrivacy
+      ? `${actor.name} đã ${params.isPrivate ? 'chuyển kênh sang riêng tư' : 'mở kênh công khai cho mọi người'}`
+      : `${actor.name} đã cập nhật thông tin của ${channelLabel}`
+
+    // Workspace role của TỪNG member — 1 query duy nhất cho toàn bộ kênh.
+    const memberIds = members.map((m) => m.userId)
+    const workspaceMembers = ctx.workspaceId
+      ? await databaseServices.prisma.workspaceMember.findMany({
+          where: {
+            workspaceId: BigInt(ctx.workspaceId),
+            userId: { in: memberIds },
+            status: MemberStatus.ACTIVE
+          },
+          select: { userId: true, role: true }
+        })
+      : []
+
+    const workspaceRoleMap = new Map<string, WorkspaceMemberRole>(
+      workspaceMembers.map((wm) => [wm.userId.toString(), wm.role as WorkspaceMemberRole])
+    )
+
+    // 1. Notification cho TẤT CẢ member TRỪ actor
+    const notifiedIds = memberIds.filter((id) => id !== params.actorId)
+
+    await Promise.all(
+      notifiedIds.map(async (userId) => {
+        const member = members.find((m) => m.userId === userId)
+        const workspaceRole = workspaceRoleMap.get(userId.toString()) ?? WorkspaceMemberRole.MEMBER
+
+        await pushNotification({
+          userId,
+          type: isPrivacy ? NotificationType.CHANNEL_PRIVACY_UPDATED : NotificationType.CHANNEL_INFO_UPDATED,
+          title,
+          body,
+          actorId: params.actorId,
+          channelId: params.channelId,
+          workspaceId: ctx.workspaceId ? BigInt(ctx.workspaceId) : null,
+          metadata: {
+            channelName: ctx.channelName,
+            workspaceRole,
+            channelRole: member?.role ?? ChannelMemberRole.MEMBER,
+            isPrivate: params.isPrivate,
+            action: params.action,
+            changedFields: params.changedFields ?? [],
+            actorId: params.actorId.toString(),
+            actorName: actor.name
+          }
+        })
+      })
+    )
+
+    // 2. Socket `channel_updated` cho TẤT CẢ member (kể cả actor) → UI tự cập nhật
+    //    + client bắn toast khi `action` có mặt.
+    for (const member of members) {
+      emitToUser(member.userId, 'channel_updated', {
+        id: ctx.channelId,
+        name: ctx.channelName ?? '',
+        isPrivate: params.isPrivate,
+        role: member.role,
+        workspaceId: ctx.workspaceId,
+        action: params.action,
+        changedFields: params.changedFields ?? [],
+        actorId: actor.id,
+        actorName: actor.name
+      })
+    }
+  } catch (err) {
+    console.error('[channel.events] notifyChannelUpdated thất bại:', err)
+  }
+}
+
+/**
+ * Flow: Owner channel cấp / gỡ quyền ADMIN cho thành viên.
+ *
+ * → Người bị đổi quyền nhận notification (type CHANNEL_ROLE_GRANTED /
+ *   CHANNEL_ROLE_REVOKED, actorId = người thực hiện) + socket
+ *   `channel_role_updated` để toast realtime + refresh chuông.
+ *
+ * Không báo cho các admin khác: họ tự thấy role mới trong danh sách member
+ * (đã refresh qua `channel_member_role_updated`).
+ */
+export const notifyChannelMemberRoleUpdated = async (params: {
+  channelId: bigint
+  targetUserId: bigint
+  actorId: bigint
+  newRole: ChannelMemberRole
+}): Promise<void> => {
+  try {
+    const ctx = await getChannelContext(params.channelId)
+
+    const [actor, workspaceRole, channelRole] = await Promise.all([
+      getUserBrief(params.actorId),
+      getWorkspaceRole(ctx.workspaceId, params.targetUserId),
+      getChannelRole(ctx.channelId, params.targetUserId)
+    ])
+
+    const isGranted = params.newRole === ChannelMemberRole.ADMIN
+
+    await pushNotification({
+      userId: params.targetUserId,
+      type: isGranted ? NotificationType.CHANNEL_ROLE_GRANTED : NotificationType.CHANNEL_ROLE_REVOKED,
+      title: isGranted
+        ? `Bạn được cấp quyền quản trị ${ctx.channelName ?? 'kênh chat'}`
+        : `Bạn bị gỡ quyền quản trị ${ctx.channelName ?? 'kênh chat'}`,
+      body: isGranted
+        ? `${actor.name} đã cấp cho bạn quyền quản trị ${ctx.channelName ?? 'kênh chat'}`
+        : `${actor.name} đã gỡ quyền quản trị của bạn ở ${ctx.channelName ?? 'kênh chat'}`,
+      actorId: params.actorId,
+      channelId: params.channelId,
+      workspaceId: ctx.workspaceId ? BigInt(ctx.workspaceId) : null,
+      metadata: {
+        channelName: ctx.channelName,
+        workspaceRole,
+        channelRole,
+        role: params.newRole,
+        action: isGranted ? 'granted' : 'revoked'
+      }
+    })
+
+    emitToUser(params.targetUserId, 'channel_role_updated', {
+      ...ctx,
+      role: params.newRole,
+      action: isGranted ? 'granted' : 'revoked',
+      actorId: actor.id,
+      actorName: actor.name
+    })
+  } catch (err) {
+    console.error('[channel.events] notifyChannelMemberRoleUpdated thất bại:', err)
   }
 }

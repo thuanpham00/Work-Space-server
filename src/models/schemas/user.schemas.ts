@@ -78,12 +78,34 @@ export const addFriendSchema = z.object({
   friendId: z.string().min(1, 'ID của bạn bè không được để trống')
 })
 
-export const userIdParamSchema = z.object({
-  userId: z.string().min(1, 'ID user của bạn không được để trống')
-})
-
 export const channelIdSchema = z.object({
   channelId: z.string().min(1, 'ID channel của bạn không được để trống')
+})
+
+// Schema param cho route upload file (param tên là `id`, không phải `channelId`)
+export const channelUploadIdSchema = z.object({
+  id: z.string().min(1, 'ID channel của bạn không được để trống')
+})
+
+// Schema param cho route workspace (param `workspaceId`)
+export const workspaceIdParamSchema = z.object({
+  workspaceId: z.string().min(1, 'ID workspace không được để trống')
+})
+
+// Schema param cho route lấy trạng thái user (param `userId`)
+export const userIdParamSchema = z.object({
+  userId: z.string().min(1, 'ID user không được để trống')
+})
+
+// Schema body cho route đồng bộ / xoá refresh token (cookie sync)
+export const refreshTokenBodySchema = z.object({
+  refreshToken: z.string().min(1, 'Refresh token không được để trống')
+})
+
+// Schema param cho route revoke link mời (param `channelId` + `code`)
+export const channelIdAndCodeParamSchema = z.object({
+  channelId: z.string().min(1, 'ID channel không được để trống'),
+  code: z.string().min(1, 'Mã link mời không được để trống')
 })
 
 // Schema cho route revoke invite (param có cả channelId + userId)
@@ -113,3 +135,10 @@ export type SearchUserQuery = z.infer<typeof searchUserSchema>
 export type AddFriendBody = z.infer<typeof addFriendSchema>
 export type UpdateUserSettingsBody = z.infer<typeof updateUserSettingsSchema>
 export type InviteUserBody = z.infer<typeof inviteUserBodySchema>
+export type ChannelIdParams = z.infer<typeof channelIdSchema>
+export type ChannelIdAndUserIdParams = z.infer<typeof channelIdAndUserIdParamSchema>
+export type ChannelUploadIdParams = z.infer<typeof channelUploadIdSchema>
+export type WorkspaceIdParams = z.infer<typeof workspaceIdParamSchema>
+export type UserIdParams = z.infer<typeof userIdParamSchema>
+export type RefreshTokenBody = z.infer<typeof refreshTokenBodySchema>
+export type ChannelIdAndCodeParams = z.infer<typeof channelIdAndCodeParamSchema>

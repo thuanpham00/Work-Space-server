@@ -6,7 +6,7 @@ import { MemberStatus, WorkspaceMemberRole } from '~/constants/enum'
 import { TokenPayload } from '~/models/responses/user.responses'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 
-export const checkActiveMembershipValidator = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+export const checkActiveMembershipValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
   const workspaceIdRaw = req.params.workspaceId as string
   const { user_id } = req.decode_authorization as TokenPayload
 

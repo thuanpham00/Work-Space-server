@@ -2,9 +2,15 @@ import { Request, Response } from 'express'
 import fs from 'fs'
 import userService from '../services/user.services'
 import r2Service from '~/services/r2.services'
-import { UpdateUserBody, RegisterBody, LoginBody, ChangePasswordBody } from '../models/schemas/user.schemas'
+import {
+  ChangePasswordBody,
+  LoginBody,
+  RegisterBody,
+  UpdateUserBody,
+  UserIdParams
+} from '../models/schemas/user.schemas'
 import { AuthenticatedRequest } from '../models/requests/user.requests'
-import { ApiResponse, AuthResponse, TokenPayload, User } from '~/models/responses/user.responses'
+import { ApiResponse, AuthResponse, PrivacySettings, TokenPayload, User } from '~/models/responses/user.responses'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import { getUploadedFile } from '~/middlewares/upload.middlewares'
@@ -80,9 +86,11 @@ export const logoutController = async (req: AuthenticatedRequest, res: Response)
     path: '/'
   })
 
-  res.json({
+  const response: ApiResponse<null> = {
     message: result.message
-  })
+  }
+
+  res.json(response)
 }
 
 export const refreshTokenController = async (req: AuthenticatedRequest, res: Response) => {
@@ -103,12 +111,14 @@ export const refreshTokenController = async (req: AuthenticatedRequest, res: Res
     path: '/'
   })
 
-  res.json({
+  const response: ApiResponse<{ access_token: string }> = {
     message: 'Refresh token thành công',
     data: {
       access_token: accessToken
     }
-  })
+  }
+
+  res.json(response)
 }
 
 export const getMeController = async (req: AuthenticatedRequest, res: Response) => {
@@ -164,14 +174,16 @@ export const changePasswordController = async (req: AuthenticatedRequest, res: R
 
   const result = await userService.changePassword(BigInt(user_id), oldPassword, newPassword)
 
-  res.json({
+  const response: ApiResponse<null> = {
     message: result.message
-  })
+  }
+
+  res.json(response)
 }
 
 // lấy thông tin user và trạng thái friend của user đó với user hiện tại
 export const getUserStatusController = async (req: Request, res: Response) => {
-  const { userId: addressId } = req.params
+  const { userId: addressId } = req.params as UserIdParams
   const { user_id: requestId } = req.decode_authorization as TokenPayload
 
   if (!addressId || !requestId) {
@@ -188,7 +200,7 @@ export const getUserStatusController = async (req: Request, res: Response) => {
     })
   }
 
-  const { user, channel } = await userService.getInfoUserStatus(BigInt(addressId as string), BigInt(requestId))
+  const { user, channel } = await userService.getInfoUserStatus(BigInt(addressId), BigInt(requestId))
 
   if (!user || !channel) {
     throw new ErrorWithStatus({
@@ -238,7 +250,7 @@ export const updateUserSettingsController = async (req: AuthenticatedRequest, re
 
   const settings = await userService.updateUserSettings(BigInt(user_id), payload)
 
-  const response: ApiResponse<{ settings: typeof settings }> = {
+  const response: ApiResponse<{ settings: PrivacySettings }> = {
     message: 'Cập nhật settings thành công',
     data: { settings }
   }

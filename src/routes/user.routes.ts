@@ -12,14 +12,15 @@ import {
   updateUser,
   uploadImageController
 } from '../controllers/user.controller'
-import { asyncHandler, validate } from '../middlewares/errorHandler.middlewares'
+import { asyncHandler, validate, validateParams } from '../middlewares/errorHandler.middlewares'
 import { uploadMiddleware } from '~/middlewares/upload.middlewares'
 import {
   updateUserSchema,
   updateUserSettingsSchema,
   registerSchema,
   loginSchema,
-  changePasswordSchema
+  changePasswordSchema,
+  userIdParamSchema
 } from '../models/schemas/user.schemas'
 import { accessTokenValidator, refreshTokenValidator } from '~/middlewares/auth.middlewares'
 
@@ -44,7 +45,12 @@ router.get('/me', accessTokenValidator, asyncHandler(getMeController))
 router.get('/settings', accessTokenValidator, asyncHandler(getUserSettingsController))
 
 // lấy thông tin user và trạng thái friend của user đó với user hiện tại
-router.get('/:userId/status', accessTokenValidator, asyncHandler(getUserStatusController))
+router.get(
+  '/:userId/status',
+  accessTokenValidator,
+  validateParams(userIdParamSchema),
+  asyncHandler(getUserStatusController)
+)
 
 // cập nhật thông tin user hiện tại
 router.patch('/me', accessTokenValidator, validate(updateUserSchema), asyncHandler(updateUser))
