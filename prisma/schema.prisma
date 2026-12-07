@@ -370,7 +370,8 @@ model Message {
   replies     Message[]         @relation("MessageReplies")
   attachments Attachment[]
   reactions   MessageReaction[]
-  pinnedIn    PinnedMessage[]
+  /// Quan hệ 1-1: 1 tin nhắn được ghim tối đa 1 lần.
+  pinned      PinnedMessage?
 
   @@index([channelId])
   @@index([senderId])
@@ -410,10 +411,13 @@ model Attachment {
 }
 
 model Emoji {
-  id        BigInt  @id @default(autoincrement())
-  shortcode String  @db.VarChar(100)
-  unicode   String  @db.VarChar(20)
-  imageUrl  String? @map("image_url") @db.VarChar(500)
+  id BigInt @id @default(autoincrement())
+
+  unicode String @unique @db.VarChar(64)
+  shortcode String @db.VarChar(100)
+  imageUrl String? @map("image_url") @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   reactions MessageReaction[]
 
@@ -452,7 +456,7 @@ model ChannelConfig {
 model PinnedMessage {
   id        BigInt   @id @default(autoincrement())
   channelId BigInt   @map("channel_id")
-  messageId BigInt   @map("message_id")
+  messageId BigInt   @unique @map("message_id")
   pinnedBy  BigInt   @map("pinned_by")
   pinnedAt  DateTime @default(now()) @map("pinned_at")
 
@@ -460,7 +464,6 @@ model PinnedMessage {
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade, map: "pinned_messages_message_id_fkey")
   user    User    @relation(fields: [pinnedBy], references: [id], onDelete: Cascade, map: "pinned_messages_pinned_by_fkey")
 
-  @@unique([channelId, messageId])
   @@index([channelId])
   @@map("pinned_messages")
 }
@@ -490,10 +493,8 @@ model UserSetting {
   showDateOfBirth Boolean @default(true) @map("show_date_of_birth")
   showGender      Boolean @default(true) @map("show_gender")
 
-  // Work mode (thay thế status ở User)
   workMode WorkMode @default(ONLINE) @map("work_mode")
 
-  // Invite policy
   workspaceInvitePolicy WorkspaceInvitePolicy @default(EVERYONE) @map("workspace_invite_policy")
 
   createdAt DateTime @default(now()) @map("created_at")

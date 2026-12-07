@@ -27,10 +27,12 @@ import { InviteLinkData } from '~/models/responses/workspace.response'
 import { FriendToInviteChannel } from '~/models/responses/friend.responses'
 import {
   ChannelIdAndCodeParams,
+  ChannelIdAndMessageIdParams,
   ChannelIdAndUserIdParams,
   ChannelIdParams,
   ChannelUploadIdParams,
   InviteUserBody,
+  PinMessageBody,
   UpdateChannelMemberRoleBody
 } from '~/models/schemas/user.schemas'
 import { UpdateChannelConfigBody, UpdateChannelNicknameBody } from '~/models/schemas/channel.schema'
@@ -38,6 +40,7 @@ import { CreateInviteLinkBody } from '~/models/schemas/workspace.schema'
 import {
   emitChannelCreated,
   emitChannelMembersUpdated,
+  emitChannelPinUpdated,
   notifyChannelInviteAccepted,
   notifyChannelInviteRejected,
   notifyChannelInviteRevoked,
@@ -264,6 +267,97 @@ export const getChannelMessagesController = async (req: AuthenticatedRequest, re
       total_page: Math.ceil(total / Number(limit)),
       limit: Number(limit),
       page: Number(page)
+    }
+  }
+
+  res.json(response)
+}
+
+export const getPinnedMessagesController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId } = req.params as ChannelIdParams
+
+  const messages = await channelServices.getPinnedMessages(BigInt(channelId))
+
+  const response: ApiResponse<{ messages: Message[] }> = {
+    message: 'Lấy danh sách tin nhắn đã ghim thành công',
+    data: {
+      messages: messages as unknown as Message[]
+    }
+  }
+
+  res.json(response)
+}
+
+export const pinMessageController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId } = req.params as ChannelIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+  const { messageId } = req.body as PinMessageBody
+
+  const { configMessage, ...pinnedMessage } = await channelServices.pinMessage(
+    BigInt(channelId),
+    BigInt(messageId),
+    BigInt(userId)
+  )
+
+  // Đồng bộ cho những user đang mở channel này (thanh pin + icon 📌 trên tin nhắn).
+  emitChannelPinUpdated(BigInt(channelId), {
+    channelId: channelId.toString(),
+    action: 'pinned',
+    messageId: pinnedMessage.id,
+    pinnedBy: pinnedMessage.pinnedBy,
+    pinnedByName: pinnedMessage.pinnedByUser.fullName ?? pinnedMessage.pinnedByUser.username,
+    pinnedAt: pinnedMessage.pinnedAt
+  })
+
+  // Message hệ thống ghi log thao tác ghim.
+  io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage)
+
+  const response: ApiResponse<{ message: Message }> = {
+    message: 'Ghim tin nhắn thành công',
+    data: {
+      message: pinnedMessage as unknown as Message
+    }
+  }
+
+  res.status(httpStatus.CREATED).json(response)
+}
+
+export const unpinMessageController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, messageId } = req.params as ChannelIdAndMessageIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+
+  const { count: deletedCount, configMessage } = await channelServices.unpinMessage(
+    BigInt(channelId),
+    BigInt(messageId),
+    BigInt(userId)
+  )
+
+  if (deletedCount === 0) {
+    throw new ErrorWithStatus({
+      message: 'Tin nhắn không được ghim trong channel này',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  // Đồng bộ cho những user đang mở channel này.
+  emitChannelPinUpdated(BigInt(channelId), {
+    channelId: channelId.toString(),
+    action: 'unpinned',
+    messageId: messageId.toString(),
+    pinnedBy: userId.toString(),
+    pinnedByName: null,
+    pinnedAt: new Date().toISOString()
+  })
+
+  // Message hệ thống ghi log thao tác bỏ ghim.
+  if (configMessage) {
+    io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage)
+  }
+
+  const response: ApiResponse<{ messageId: string }> = {
+    message: 'Bỏ ghim tin nhắn thành công',
+    data: {
+      messageId: messageId.toString()
     }
   }
 

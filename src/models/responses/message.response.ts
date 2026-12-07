@@ -10,5 +10,6 @@ export interface Message {
   createdAt: string
   updatedAt: string
   deletedAt: User
+  isPinned?: boolean
   sender: User
 }

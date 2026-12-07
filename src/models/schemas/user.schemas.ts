@@ -114,6 +114,19 @@ export const channelIdAndUserIdParamSchema = z.object({
   userId: z.string().min(1, 'ID user không được để trống')
 })
 
+// Schema param cho route bỏ ghim tin nhắn (param có cả channelId + messageId)
+export const channelIdAndMessageIdParamSchema = z.object({
+  channelId: z.string().min(1, 'ID channel không được để trống'),
+  messageId: z.string().min(1, 'ID tin nhắn không được để trống')
+})
+
+// Schema body cho route ghim tin nhắn
+export const pinMessageSchema = z.object({
+  messageId: z.string().min(1, 'ID tin nhắn không được để trống')
+})
+
+export type PinMessageBody = z.infer<typeof pinMessageSchema>
+
 // Schema body cho route admin invite user vào channel
 export const inviteUserBodySchema = z.object({
   userId: z.string().min(1, 'ID user được mời không được để trống')
@@ -142,3 +155,4 @@ export type WorkspaceIdParams = z.infer<typeof workspaceIdParamSchema>
 export type UserIdParams = z.infer<typeof userIdParamSchema>
 export type RefreshTokenBody = z.infer<typeof refreshTokenBodySchema>
 export type ChannelIdAndCodeParams = z.infer<typeof channelIdAndCodeParamSchema>
+export type ChannelIdAndMessageIdParams = z.infer<typeof channelIdAndMessageIdParamSchema>

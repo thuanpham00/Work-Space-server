@@ -12,13 +12,16 @@ import {
   getChannelRequestsController,
   getChannelStatusController,
   getFriendsToInviteController,
+  getPinnedMessagesController,
   getUnreadChannelController,
   inviteUserToChannelController,
+  pinMessageController,
   rejectInviteController,
   rejectJoinRequestController,
   requestJoinChannelController,
   revokeInviteController,
   revokeInviteLinkController,
+  unpinMessageController,
   updateChannelController,
   updateChannelMemberRoleController,
   updateChannelNicknameController,
@@ -30,10 +33,12 @@ import { asyncHandler, validate, validateParams, validateQuery } from '~/middlew
 import { queryBase, querySearch } from '~/models/schemas/query.schema'
 import {
   channelIdAndCodeParamSchema,
+  channelIdAndMessageIdParamSchema,
   channelIdAndUserIdParamSchema,
   channelIdSchema,
   channelUploadIdSchema,
   inviteUserBodySchema,
+  pinMessageSchema,
   updateChannelMemberRoleSchema
 } from '~/models/schemas/user.schemas'
 import {
@@ -84,6 +89,34 @@ router.get(
   validateParams(channelIdSchema),
   checkChannelExistOnly,
   asyncHandler(getChannelStatusController)
+)
+
+// lấy danh sách tin nhắn đã ghim của channel (thứ tự: pinnedAt DESC)
+router.get(
+  '/:channelId/pins',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  channelMemberValidator,
+  asyncHandler(getPinnedMessagesController)
+)
+
+// ghim tin nhắn vào channel (mọi MEMBER đều ghim được, kể cả channel DM)
+router.post(
+  '/:channelId/pins',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  channelMemberValidator,
+  validate(pinMessageSchema),
+  asyncHandler(pinMessageController)
+)
+
+// bỏ ghim tin nhắn khỏi channel (ai cũng bỏ ghim được)
+router.delete(
+  '/:channelId/pins/:messageId',
+  accessTokenValidator,
+  validateParams(channelIdAndMessageIdParamSchema),
+  channelMemberValidator,
+  asyncHandler(unpinMessageController)
 )
 
 // lấy tin nhắn của phòng chat dựa trên channelId

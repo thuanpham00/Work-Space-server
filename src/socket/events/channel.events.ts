@@ -4,6 +4,8 @@ import notificationServices from '~/services/notification.services'
 import { ChannelInviteStatus } from '~/models/responses/channel.response'
 import { emitToUser, pushNotification } from '~/socket/events/utils.events'
 import { getChannelPermissionContext, getUserBrief } from '~/services/redis.services'
+import { getIO } from '~/socket/socket-instance'
+import { Socket_Room } from '~/socket/utils'
 
 export interface ChannelEventBase {
   channelId: string
@@ -79,6 +81,20 @@ export interface ChannelRequestCancelledPayload extends ChannelEventBase {
   status: 'CANCELED'
   action: 'cancelled'
   actorId: string
+}
+
+/**
+ * Payload của `channel_pin_updated`.
+ *
+ * Server emit khi có tin nhắn được ghim / bỏ ghim trong 1 channel.
+ */
+export interface ChannelPinUpdatedPayload {
+  channelId: string
+  action: 'pinned' | 'unpinned'
+  messageId: string
+  pinnedBy: string
+  pinnedByName: string | null
+  pinnedAt: string
 }
 
 /**
@@ -180,6 +196,25 @@ export const emitChannelMembersUpdated = async (params: { channelId: bigint; eve
   }
 
   return count
+}
+
+/**
+ * Bắn socket `channel_pin_updated` tới room `channel:{channelId}`.
+ *
+ * Vì sao DÙNG `Socket_Room.channel(channelId)` (khác với `emitChannelMembersUpdated`):
+ * - Thay đổi ghim chỉ ảnh hưởng tới phần hiển thị ngay trong channel đang xem
+ *   (thanh pin + icon 📌 trên tin nhắn) → chỉ user ĐANG MỞ channel mới cần biết.
+ * - User chưa mở channel sẽ tự gọi `GET /channels/:id/pins` khi vào channel
+ *   → không cần nhận event, tránh emit tới toàn bộ member.
+ *
+ * Room channel chỉ có socket của user đang mở channel đó
+ * (`join_channel` → join, `leave_channel` → leave).
+ */
+export const emitChannelPinUpdated = (channelId: bigint, payload: ChannelPinUpdatedPayload): void => {
+  const io = getIO()
+  if (!io) return
+
+  io.to(Socket_Room.channel(channelId.toString())).emit('channel_pin_updated', payload)
 }
 
 /**

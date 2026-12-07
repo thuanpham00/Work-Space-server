@@ -135,7 +135,12 @@ class ChannelService {
               }
             }
           },
-          attachments: true
+          attachments: true,
+          // Cờ tin nhắn đang được ghim → client vẽ icon 📌 ngay trên tin nhắn.
+          // Quan hệ 1-1 → `pinned` là object (null nếu chưa ghim), không phải mảng.
+          pinned: {
+            select: { id: true }
+          }
         }
       }),
       databaseServices.prisma.message.count({
@@ -150,6 +155,9 @@ class ChannelService {
       const nickname = sender.channelNicknames[0]?.nickname
       return {
         ...message,
+        isPinned: message.pinned !== null,
+        // `pinned` là dữ liệu nội bộ → không lộ ra response.
+        pinned: undefined,
         sender: {
           ...sender,
           nickname: nickname ?? null,
@@ -1414,6 +1422,348 @@ class ChannelService {
       updatedById: actorId.toString(),
       changed: true
     }
+  }
+
+  async getPinnedMessages(channelId: bigint) {
+    const pins = await databaseServices.prisma.pinnedMessage.findMany({
+      where: {
+        channelId,
+        message: {
+          deletedAt: null,
+          messageType: { not: MessageType.CONFIG }
+        }
+      },
+      orderBy: {
+        pinnedAt: 'desc'
+      },
+      include: {
+        message: {
+          // Select giống hệt `getMessagesForDM` để shape response đồng nhất.
+          select: {
+            id: true,
+            channelId: true,
+            senderId: true,
+            content: true,
+            messageType: true,
+            replyToId: true,
+            createdAt: true,
+            updatedAt: true,
+            deletedAt: true,
+            attachments: true,
+            sender: {
+              select: {
+                id: true,
+                username: true,
+                avatar: true,
+                fullName: true,
+                channelNicknames: {
+                  select: {
+                    nickname: true
+                  },
+                  where: {
+                    channelId
+                  }
+                }
+              }
+            }
+          }
+        },
+        user: {
+          select: {
+            id: true,
+            username: true,
+            avatar: true,
+            fullName: true
+          }
+        }
+      }
+    })
+
+    return pins.map((pin) => {
+      const sender = pin.message.sender
+      const nickname = sender.channelNicknames[0]?.nickname
+
+      return {
+        id: pin.message.id.toString(),
+        channelId: pin.message.channelId.toString(),
+        senderId: pin.message.senderId.toString(),
+        content: pin.message.content,
+        messageType: pin.message.messageType,
+        replyToId: pin.message.replyToId?.toString() ?? null,
+        createdAt: pin.message.createdAt.toISOString(),
+        updatedAt: pin.message.updatedAt.toISOString(),
+        deletedAt: pin.message.deletedAt?.toISOString() ?? null,
+        attachments: pin.message.attachments,
+        isPinned: true,
+        pinnedId: pin.id.toString(),
+        pinnedBy: pin.pinnedBy.toString(),
+        pinnedAt: pin.pinnedAt.toISOString(),
+        pinnedByUser: {
+          id: pin.user.id.toString(),
+          username: pin.user.username,
+          avatar: pin.user.avatar,
+          fullName: pin.user.fullName
+        },
+        sender: {
+          ...sender,
+          nickname: nickname ?? null,
+          channelNicknames: undefined
+        }
+      }
+    })
+  }
+
+  /**
+   * Tạo message CONFIG ghi lại thao tác ghim / bỏ ghim tin nhắn.
+   *
+   * Payload chứa thông tin của:
+   * - Người thực hiện (`actorNickname` / `actorUserName` / `actorUsername`).
+   * - Người gửi tin nhắn bị ghim (`targetNickname` / `targetUserName` / `targetUsername`).
+   *
+   * Nhờ vậy client hiển thị được câu "X đã ghim tin nhắn của Y" mà không cần query thêm.
+   */
+  private async createPinConfigMessage(params: {
+    channelId: bigint
+    messageId: bigint
+    senderId: bigint
+    userId: bigint
+    action: 'message_pinned' | 'message_unpinned'
+  }) {
+    const { channelId, messageId, senderId, userId, action } = params
+
+    // Lấy song song: user gửi tin nhắn + user thực hiện + nickname của cả 2 trong channel.
+    const [sender, actorNickname, senderNickname] = await Promise.all([
+      databaseServices.prisma.user.findUnique({
+        where: { id: senderId },
+        select: {
+          id: true,
+          username: true,
+          fullName: true
+        }
+      }),
+      databaseServices.prisma.channelMemberNickname.findUnique({
+        where: { channelId_userId: { channelId, userId } },
+        select: { nickname: true }
+      }),
+      databaseServices.prisma.channelMemberNickname.findUnique({
+        where: { channelId_userId: { channelId, userId: senderId } },
+        select: { nickname: true }
+      })
+    ])
+
+    const configMessage = await databaseServices.prisma.message.create({
+      data: {
+        channelId,
+        senderId: userId,
+        messageType: MessageType.CONFIG,
+        content: JSON.stringify({
+          action,
+          targetMessageId: messageId.toString(),
+          targetUserId: sender?.id.toString() ?? senderId.toString(),
+          targetUserName: sender?.fullName ?? null,
+          targetUsername: sender?.username ?? null,
+          targetNickname: senderNickname?.nickname ?? null,
+          actorNickname: actorNickname?.nickname ?? null
+        })
+      },
+      include: {
+        sender: true
+      }
+    })
+
+    return {
+      ...configMessage,
+      id: configMessage.id.toString(),
+      channelId: configMessage.channelId.toString(),
+      senderId: configMessage.senderId.toString(),
+      sender: {
+        ...configMessage.sender,
+        id: configMessage.sender.id.toString()
+      }
+    }
+  }
+
+  /**
+   * Ghim 1 tin nhắn vào channel.
+   *
+   * Validate:
+   * - Tin nhắn tồn tại và thuộc đúng channel này → 404 nếu không khớp
+   *   (chặn việc ghim nhầm tin nhắn của channel khác).
+   * - Tin nhắn chưa bị xoá → 400.
+   * - Tin nhắn không phải hệ thống (CONFIG) → 400.
+   *
+   * Trả về message theo CÙNG SHAPE với API messages (`GET /channels/:id/messages`)
+   * kèm metadata ghim, để client tái dùng được component hiển thị tin nhắn.
+   */
+  async pinMessage(channelId: bigint, messageId: bigint, userId: bigint) {
+    const message = await databaseServices.prisma.message.findUnique({
+      where: { id: messageId },
+      select: {
+        id: true,
+        channelId: true,
+        senderId: true,
+        content: true,
+        messageType: true,
+        replyToId: true,
+        createdAt: true,
+        updatedAt: true,
+        deletedAt: true,
+        attachments: true,
+        sender: {
+          select: {
+            id: true,
+            username: true,
+            avatar: true,
+            fullName: true,
+            channelNicknames: {
+              select: {
+                nickname: true
+              },
+              where: {
+                channelId
+              }
+            }
+          }
+        }
+      }
+    })
+
+    if (!message || message.channelId !== channelId) {
+      throw new ErrorWithStatus({
+        message: 'Tin nhắn không tồn tại trong channel này',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    // Capture TRƯỚC khi TS narrow `deletedAt` thành `null` (sau check bên dưới).
+    const deletedAt = message.deletedAt
+
+    if (message.deletedAt !== null) {
+      throw new ErrorWithStatus({
+        message: 'Không thể ghim tin nhắn đã bị xoá',
+        status: httpStatus.BAD_REQUESTED
+      })
+    }
+
+    if (message.messageType === MessageType.CONFIG) {
+      throw new ErrorWithStatus({
+        message: 'Không thể ghim tin nhắn hệ thống',
+        status: httpStatus.BAD_REQUESTED
+      })
+    }
+
+    // `messageId` là unique → upsert để tránh lỗi P2002 khi ghim lại 2 lần.
+    const pin = await databaseServices.prisma.pinnedMessage.upsert({
+      where: { messageId },
+      create: {
+        channelId,
+        messageId,
+        pinnedBy: userId
+      },
+      update: {
+        // Ghim lại → coi như ghim mới → đưa lên đầu danh sách.
+        pinnedBy: userId,
+        pinnedAt: new Date()
+      }
+    })
+
+    const user = await databaseServices.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        username: true,
+        avatar: true,
+        fullName: true
+      }
+    })
+
+    // Message CONFIG (system log): ghi lại việc ghim tin nhắn của ai.
+    const configMessage = await this.createPinConfigMessage({
+      channelId,
+      messageId,
+      senderId: message.senderId,
+      userId,
+      action: 'message_pinned'
+    })
+
+    const sender = message.sender
+    const nickname = sender.channelNicknames[0]?.nickname
+
+    return {
+      // Message theo shape của API messages
+      id: message.id.toString(),
+      channelId: message.channelId.toString(),
+      senderId: message.senderId.toString(),
+      content: message.content,
+      messageType: message.messageType,
+      replyToId: message.replyToId?.toString() ?? null,
+      createdAt: message.createdAt.toISOString(),
+      updatedAt: message.updatedAt.toISOString(),
+      deletedAt: deletedAt?.toISOString() ?? null,
+      attachments: message.attachments,
+      isPinned: true,
+      // Metadata ghim
+      pinnedId: pin.id.toString(),
+      pinnedBy: pin.pinnedBy.toString(),
+      pinnedAt: pin.pinnedAt.toISOString(),
+      pinnedByUser: {
+        id: user?.id.toString() ?? userId.toString(),
+        username: user?.username ?? null,
+        avatar: user?.avatar ?? null,
+        fullName: user?.fullName ?? null
+      },
+      sender: {
+        ...sender,
+        nickname: nickname ?? null,
+        channelNicknames: undefined
+      },
+      configMessage
+    }
+  }
+
+  /**
+   * Bỏ ghim 1 tin nhắn khỏi channel.
+   *
+   * Kiểm tra `channelId` khớp để không xoá nhầm pin của channel khác
+   * (message thuộc đúng 1 channel nên tự nó đã là ràng buộc, nhưng vẫn kiểm tra
+   * để trả về đúng mã lỗi cho client).
+   *
+   */
+  async unpinMessage(
+    channelId: bigint,
+    messageId: bigint,
+    userId: bigint
+  ): Promise<{ count: number; configMessage: unknown }> {
+    // Lấy thông tin message gốc TRƯỚC khi xoá pin (để tạo message CONFIG).
+    const originMessage = await databaseServices.prisma.message.findUnique({
+      where: { id: messageId },
+      select: {
+        id: true,
+        channelId: true,
+        senderId: true
+      }
+    })
+
+    const { count } = await databaseServices.prisma.pinnedMessage.deleteMany({
+      where: {
+        channelId,
+        messageId
+      }
+    })
+
+    let configMessage: unknown = null
+
+    if (count > 0 && originMessage && originMessage.channelId === channelId) {
+      configMessage = await this.createPinConfigMessage({
+        channelId,
+        messageId,
+        senderId: originMessage.senderId,
+        userId,
+        action: 'message_unpinned'
+      })
+    }
+
+    return { count, configMessage }
   }
 }
 

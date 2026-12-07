@@ -110,3 +110,42 @@ export interface UnreadChannelItem {
   count: number
   unread: boolean
 }
+
+/**
+ * Tin nhắn đã ghim trong 1 channel (route GET/POST/DELETE /channels/:channelId/pins).
+ *
+ * Shape của `message` GIỐNG HỆT API messages (`GET /channels/:id/messages`)
+ * → client tái dùng được component hiển thị tin nhắn cho danh sách ghim.
+ *
+ * Bổ sung so với message thường: metadata ghim (`pinnedId`, `pinnedBy`, `pinnedAt`, `pinnedByUser`).
+ */
+export interface PinnedMessage {
+  id: string
+  channelId: string
+  senderId: string
+  content: string | null
+  messageType: string
+  replyToId: string | null
+  createdAt: string
+  updatedAt: string
+  deletedAt: string | null
+  isPinned: boolean
+  /** Id của record trong bảng pinned_messages */
+  pinnedId: string
+  /** Người thực hiện ghim */
+  pinnedBy: string
+  pinnedAt: string
+  pinnedByUser: {
+    id: string
+    username: string | null
+    avatar: string | null
+    fullName: string | null
+  }
+  sender: {
+    id: string
+    username: string | null
+    avatar: string | null
+    fullName: string | null
+    nickname?: string | null
+  }
+}
