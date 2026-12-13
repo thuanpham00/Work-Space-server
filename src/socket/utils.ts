@@ -138,7 +138,8 @@ export const markReadToMessage = async (userId: number, channelId: number, messa
     where: {
       channelId: BigInt(channelId),
       id: { gt: newReadId },
-      messageType: { not: MessageType.CONFIG }
+      messageType: { not: MessageType.CONFIG },
+      deletedAt: null
     }
   })
 
@@ -291,7 +292,9 @@ export const handleSendMessage = async (
 
   const response = {
     ...res,
-    attachments
+    attachments,
+    // Tin mới chưa có cảm xúc → luôn trả mảng rỗng để client không phải check undefined.
+    reactions: []
   }
 
   // Cache latest message đã cũ (vừa có message mới) → xoá để lần đọc sau
@@ -381,7 +384,7 @@ export const handleSendGif = async (
     messageId: String(res.id)
   })
 
-  io.to(Socket_Room.channel(channelId.toString())).emit('receive_message', res)
+  io.to(Socket_Room.channel(channelId.toString())).emit('receive_message', { ...res, reactions: [] })
   io.to(Socket_Room.channel(channelId.toString())).emit('receive_attachments', res.attachments)
 
   const workspaceId = await getChannelWorkspaceId(channelId.toString())

@@ -12,11 +12,76 @@ import {
   type WorkspaceMembersTreeCategory
 } from '~/models/responses/workspace.response'
 import databaseServices from '~/services/database.services'
-import { invalidateChannelPermissionContext } from '~/services/redis.services'
+import { invalidateChannelMembers, invalidateChannelPermissionContext } from '~/services/redis.services'
 import { generateUniqueInviteCode } from '~/utils/utils'
-import type { UpdateWorkspaceBody } from '~/models/schemas/workspace.schema'
+import type { CreateWorkspaceBody, UpdateWorkspaceBody } from '~/models/schemas/workspace.schema'
+import type { Prisma } from '~/generated/prisma/client'
+
+/** Thông tin tối thiểu để dựng 1 channel "đủ" (member owner, config, nickname, invite). */
+type ChannelScaffoldInput = {
+  workspaceId: bigint
+  categoryId: bigint
+  ownerId: bigint
+  name: string
+  description?: string | null
+  type: string
+  isPrivate?: boolean
+}
 
 class Workspace {
+  /**
+   * Dựng 1 channel mới ở mức tối thiểu để dùng được ngay:
+   * - ChannelMember OWNER cho `ownerId`
+   * - ChannelConfig (accent mặc định, nền rỗng)
+   * - ChannelMemberNickname rỗng
+   * - ChannelInvite ACTIVE (không hết hạn) để có link mời sẵn
+   *
+   * Dùng chung cho `createWorkspaceForUser` (workspace mặc định khi đăng ký)
+   * và `createWorkspace` (user tự tạo workspace).
+   */
+  private async createChannelScaffold(tx: Prisma.TransactionClient, input: ChannelScaffoldInput) {
+    const channel = await tx.channel.create({
+      data: {
+        workspaceId: input.workspaceId,
+        categoryId: input.categoryId,
+        name: input.name,
+        description: input.description ?? null,
+        type: input.type.toUpperCase() as ChannelType,
+        isPrivate: input.isPrivate ?? false,
+        createdById: input.ownerId,
+        config: {
+          create: {
+            accent: configChannel.defaultAccent,
+            backgroundUrl: ''
+          }
+        },
+        nicknames: {
+          create: [{ userId: input.ownerId, nickname: '' }]
+        },
+        members: {
+          create: {
+            userId: input.ownerId,
+            role: ChannelMemberRole.OWNER,
+            joinedAt: new Date()
+          }
+        }
+      }
+    })
+
+    const code = await generateUniqueInviteCode(tx as any)
+    await tx.channelInvite.create({
+      data: {
+        code,
+        channelId: channel.id,
+        status: ChannelInviteStatus.ACTIVE,
+        expiresAt: null,
+        createdById: input.ownerId
+      }
+    })
+
+    return channel
+  }
+
   async createWorkspaceForUser(
     userId: bigint,
     workspaceName: string = 'Workspace mặc định',
@@ -56,63 +121,102 @@ class Workspace {
 
       const createdChannels = []
       for (const spec of defaultChannelSpecs) {
-        const channel = await tx.channel.create({
-          data: {
-            workspaceId: workspace.id,
-            categoryId: category.id,
-            name: spec.name,
-            description: spec.description,
-            type: ChannelType.TEXT,
-            isPrivate: false,
-            createdById: userId
-          }
-        })
-
-        await tx.channelMember.create({
-          data: {
-            userId: userId,
-            channelId: channel.id,
-            role: ChannelMemberRole.OWNER,
-            joinedAt: new Date()
-          }
-        })
-
-        await tx.channelConfig.create({
-          data: {
-            accent: configChannel.defaultAccent,
-            backgroundUrl: '',
-            channelId: channel.id
-          }
+        const channel = await this.createChannelScaffold(tx, {
+          workspaceId: workspace.id,
+          categoryId: category.id,
+          ownerId: userId,
+          name: spec.name,
+          description: spec.description,
+          type: ChannelType.TEXT,
+          isPrivate: false
         })
 
         createdChannels.push(channel)
-      }
-
-      for (const channel of createdChannels) {
-        const code = await generateUniqueInviteCode(tx as any)
-        await tx.channelInvite.create({
-          data: {
-            code,
-            channelId: channel.id,
-            status: ChannelInviteStatus.ACTIVE,
-            expiresAt: null,
-            createdById: userId
-          }
-        })
-
-        await tx.channelMemberNickname.create({
-          data: {
-            nickname: '',
-            userId: userId,
-            channelId: channel.id
-          }
-        })
       }
 
       // Invalidate cache phân quyền cho các channel vừa tạo (channel mới chưa có cache,
       // nhưng owner có thể đã có cache cũ từ lần gọi trước → xoá cho chắc).
       await Promise.all(createdChannels.map((c) => invalidateChannelPermissionContext(c.id)))
     })
+  }
+
+  /**
+   * Tạo workspace do user tự khởi tạo (owner = user đang đăng nhập).
+   *
+   * Toàn bộ dữ liệu khởi tạo nằm trong 1 transaction:
+   * - Workspace + WorkspaceMember OWNER
+   * - CategoryChannel đầu tiên (`categoryName`, mặc định "Chung", position 0)
+   * - Channel mẫu (tuỳ chọn) trong category đó + scaffold đầy đủ
+   *
+   * Trả về workspace dạng response (đã stringify id, kèm categories) để client
+   * dùng ngay, không phải gọi thêm `GET /workspaces/:id`.
+   */
+  async createWorkspace(userId: bigint, payload: CreateWorkspaceBody): Promise<WorkspaceResponse> {
+    const createdChannelIds: bigint[] = []
+
+    const workspace = await databaseServices.prisma.$transaction(async (tx) => {
+      const createdWorkspace = await tx.workspace.create({
+        data: {
+          name: payload.name,
+          description: payload.description ?? null,
+          avatar: payload.avatar ?? null,
+          ownerId: userId,
+          channelCreationPolicy: (payload.policy ?? ChannelCreationPolicy.OWNER_ONLY) as ChannelCreationPolicy,
+          members: {
+            create: [
+              {
+                userId,
+                role: WorkspaceMemberRole.OWNER,
+                joinedAt: new Date()
+              }
+            ]
+          }
+        }
+      })
+
+      const category = await tx.categoryChannel.create({
+        data: {
+          name: payload.categoryName?.trim() || 'Chung',
+          position: 0,
+          workspaceId: createdWorkspace.id
+        }
+      })
+
+      if (payload.channel) {
+        const channel = await this.createChannelScaffold(tx, {
+          workspaceId: createdWorkspace.id,
+          categoryId: category.id,
+          ownerId: userId,
+          name: payload.channel.name,
+          description: payload.channel.description,
+          type: payload.channel.type,
+          isPrivate: payload.channel.isPrivate
+        })
+
+        createdChannelIds.push(channel.id)
+      }
+
+      return createdWorkspace
+    })
+
+    // Cache phân quyền / danh sách member của channel mới (phòng trường hợp id trùng cache cũ).
+    await Promise.all(
+      createdChannelIds.map(async (channelId) => {
+        await invalidateChannelPermissionContext(channelId)
+        await invalidateChannelMembers(channelId)
+      })
+    )
+
+    const detail = await this.getWorkSpaceDetail(workspace.id, userId)
+
+    if (!detail) {
+      throw new ErrorWithStatus({
+        message: 'Workspace không tồn tại',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    return detail
   }
 
   private getDataCategory(categoryData: any[]): WorkspaceCategory[] {
@@ -169,6 +273,7 @@ class Workspace {
         categories: {
           include: {
             channels: {
+              where: { deletedAt: null },
               include: {
                 members: {
                   where: {
@@ -218,6 +323,7 @@ class Workspace {
         categories: {
           include: {
             channels: {
+              where: { deletedAt: null },
               include: {
                 members: {
                   where: {
@@ -325,6 +431,7 @@ class Workspace {
         name: true,
         position: true,
         channels: {
+          where: { deletedAt: null },
           orderBy: { createdAt: 'asc' },
           select: {
             id: true,

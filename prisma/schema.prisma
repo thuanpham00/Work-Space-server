@@ -104,6 +104,7 @@ enum NotificationType {
   CHANNEL_REQUEST_SENT    @map("channel_request_sent")
   CHANNEL_ROLE_GRANTED     @map("channel_role_granted")
   CHANNEL_ROLE_REVOKED     @map("channel_role_revoked")
+  CHANNEL_MEMBER_KICKED    @map("channel_member_kicked")
   CHANNEL_PRIVACY_UPDATED  @map("channel_privacy_updated")
   CHANNEL_INFO_UPDATED     @map("channel_info_updated")
   WORKSPACE_POLICY_UPDATED @map("workspace_policy_updated")
@@ -290,6 +291,9 @@ model Channel {
   createdById BigInt?      @map("created_by_id")
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at")
+  // Soft delete: đóng kênh chỉ đánh cờ, mọi query đọc phải lọc deletedAt: null.
+  deletedAt   DateTime?    @map("deleted_at")
+  deletedById BigInt?      @map("deleted_by_id")
 
   workspace      Workspace?              @relation(fields: [workspaceId], references: [id], onDelete: Cascade, map: "channels_workspace_id_fkey")
   category       CategoryChannel?        @relation(fields: [categoryId], references: [id], onDelete: SetNull, map: "channels_category_id_fkey")
@@ -304,6 +308,7 @@ model Channel {
   notifications  Notification[]
 
   @@index([workspaceId])
+  @@index([workspaceId, deletedAt])
   @@index([categoryId])
   @@index([createdById])
   @@map("channels")

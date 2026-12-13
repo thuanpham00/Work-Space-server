@@ -121,7 +121,9 @@ export const getUnreadCountForUser = async (
     where: {
       channelId: BigInt(channelId),
       id: { gt: lastReadMessageId ?? BigInt(0) },
-      messageType: { not: MessageType.CONFIG }
+      messageType: { not: MessageType.CONFIG },
+      // Tin đã thu hồi không tính là chưa đọc.
+      deletedAt: null
     }
   })
 
@@ -203,7 +205,8 @@ export const computeUnreadCountsFromDb = async (channelId: number, userIds: numb
         where: {
           channelId: bigChannelId,
           id: { gt: BigInt(cutoffStr) },
-          messageType: { not: MessageType.CONFIG }
+          messageType: { not: MessageType.CONFIG },
+          deletedAt: null
         }
       })
       countByCutoff.set(cutoffStr, count)

@@ -14,7 +14,8 @@ class ChannelInvite {
             name: true,
             description: true,
             type: true,
-            createdAt: true
+            createdAt: true,
+            deletedAt: true
           }
         }
       }
@@ -22,6 +23,7 @@ class ChannelInvite {
 
     if (
       !invite ||
+      invite.channel.deletedAt !== null ||
       invite.status !== ChannelInviteStatus.ACTIVE ||
       (invite.expiresAt !== null && invite.expiresAt.getTime() <= Date.now())
     ) {

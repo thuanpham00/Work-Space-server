@@ -13,7 +13,7 @@ import {
   ChannelStatus,
   UnreadChannelItem
 } from '~/models/responses/channel.response'
-import { Message } from '~/models/responses/message.response'
+import { Message, ReactionGroup } from '~/models/responses/message.response'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { CreateChannelBody, UpdateChannelBody } from '~/models/schemas/channel.schema'
 import { QueryAttachment, QueryBase, QuerySearch } from '~/models/schemas/query.schema'
@@ -22,6 +22,7 @@ import fs from 'fs'
 import r2Services from '~/services/r2.services'
 import { Socket_Room } from '~/socket/utils'
 import { io } from '~/socket/socket'
+import { emitToUser } from '~/socket/events/utils.events'
 import { Attachment } from '~/models/responses/attachment.response'
 import { InviteLinkData } from '~/models/responses/workspace.response'
 import { FriendToInviteChannel } from '~/models/responses/friend.responses'
@@ -33,20 +34,28 @@ import {
   ChannelUploadIdParams,
   InviteUserBody,
   PinMessageBody,
+  ReactionBody,
+  ReactionQuery,
+  EditMessageBody,
   UpdateChannelMemberRoleBody
 } from '~/models/schemas/user.schemas'
 import { UpdateChannelConfigBody, UpdateChannelNicknameBody } from '~/models/schemas/channel.schema'
 import { CreateInviteLinkBody } from '~/models/schemas/workspace.schema'
 import {
   emitChannelCreated,
+  emitChannelDeleted,
   emitChannelMembersUpdated,
   emitChannelPinUpdated,
+  emitMessageEdited,
+  emitMessageRecalled,
+  emitMessageReactionUpdated,
   notifyChannelInviteAccepted,
   notifyChannelInviteRejected,
   notifyChannelInviteRevoked,
   notifyChannelInvited,
   notifyChannelJoinApproved,
   notifyChannelJoinRejected,
+  notifyChannelMemberKicked,
   notifyChannelMemberRoleUpdated,
   notifyChannelRequestCancelled,
   notifyChannelRequestSent,
@@ -257,8 +266,14 @@ export const revokeInviteLinkController = async (req: AuthenticatedRequest, res:
 export const getChannelMessagesController = async (req: AuthenticatedRequest, res: Response) => {
   const { channelId } = req.params as ChannelIdParams
   const { page, limit } = req.query as QueryBase
+  const { user_id: userId } = req.decode_authorization as TokenPayload
 
-  const { messages, total } = await channelServices.getMessagesForDM(BigInt(channelId), Number(limit), Number(page))
+  const { messages, total } = await channelServices.getMessagesForDM(
+    BigInt(channelId),
+    Number(limit),
+    Number(page),
+    BigInt(userId)
+  )
 
   const response: ApiResponse<{ messages: Message[]; total_page: number; limit: number; page: number }> = {
     message: 'Lấy danh sách tin nhắn thành công',
@@ -358,6 +373,112 @@ export const unpinMessageController = async (req: AuthenticatedRequest, res: Res
     message: 'Bỏ ghim tin nhắn thành công',
     data: {
       messageId: messageId.toString()
+    }
+  }
+
+  res.json(response)
+}
+
+export const recallMessageController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, messageId } = req.params as ChannelIdAndMessageIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+
+  const result = await channelServices.recallMessage(BigInt(channelId), BigInt(messageId), BigInt(userId))
+
+  // Đồng bộ cho những user đang mở channel này.
+  emitMessageRecalled(BigInt(channelId), {
+    channelId: result.channelId,
+    messageId: result.messageId,
+    senderId: userId
+  })
+
+  const response: ApiResponse<{ messageId: string }> = {
+    message: 'Thu hồi tin nhắn thành công',
+    data: {
+      messageId: result.messageId
+    }
+  }
+
+  res.json(response)
+}
+
+export const editMessageController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, messageId } = req.params as ChannelIdAndMessageIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+  const { content } = req.body as EditMessageBody
+
+  const result = await channelServices.editMessage(BigInt(channelId), BigInt(messageId), BigInt(userId), content)
+
+  // Đồng bộ cho những user đang mở channel này.
+  emitMessageEdited(BigInt(channelId), {
+    channelId: result.channelId,
+    messageId: result.messageId,
+    content: result.content,
+    updatedAt: result.updatedAt,
+    senderId: userId
+  })
+
+  const response: ApiResponse<{ messageId: string; content: string; updatedAt: string }> = {
+    message: 'Chỉnh sửa tin nhắn thành công',
+    data: {
+      messageId: result.messageId,
+      content: result.content,
+      updatedAt: result.updatedAt
+    }
+  }
+
+  res.json(response)
+}
+
+export const addReactionController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, messageId } = req.params as ChannelIdAndMessageIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+  const { unified, shortcode } = req.body as ReactionBody
+
+  const reactions = await channelServices.addReaction(BigInt(channelId), BigInt(messageId), BigInt(userId), {
+    unified,
+    shortcode
+  })
+
+  // Đồng bộ cho những user đang mở channel này (chip cảm xúc dưới tin nhắn).
+  emitMessageReactionUpdated(BigInt(channelId), {
+    channelId,
+    messageId,
+    actorId: userId,
+    reactions
+  })
+
+  const response: ApiResponse<{ messageId: string; reactions: ReactionGroup[] }> = {
+    message: 'Thả cảm xúc thành công',
+    data: {
+      messageId,
+      reactions
+    }
+  }
+
+  res.status(httpStatus.CREATED).json(response)
+}
+
+export const removeReactionController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, messageId } = req.params as ChannelIdAndMessageIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+  const { unified } = req.query as ReactionQuery
+
+  const reactions = await channelServices.removeReaction(BigInt(channelId), BigInt(messageId), BigInt(userId), unified)
+
+  // Đồng bộ cho những user đang mở channel này.
+  emitMessageReactionUpdated(BigInt(channelId), {
+    channelId,
+    messageId,
+    actorId: userId,
+    reactions
+  })
+
+  const response: ApiResponse<{ messageId: string; reactions: ReactionGroup[] }> = {
+    message: 'Gỡ cảm xúc thành công',
+    data: {
+      messageId,
+      reactions
     }
   }
 
@@ -723,6 +844,80 @@ export const updateChannelMemberRoleController = async (req: AuthenticatedReques
 
   const response: ApiResponse<typeof result> = {
     message: 'Cập nhật vai trò thành viên channel thành công',
+    data: result
+  }
+
+  res.json(response)
+}
+
+export const kickChannelMemberController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId, userId } = req.params as ChannelIdAndUserIdParams
+  const { user_id: actorId } = req.decode_authorization as TokenPayload
+
+  const result = await channelServices.kickChannelMember(BigInt(channelId), BigInt(userId), BigInt(actorId))
+
+  emitChannelMembersUpdated({
+    channelId: BigInt(channelId),
+    eventName: 'channel_member_removed'
+  })
+
+  await notifyChannelMemberKicked({
+    channelId: BigInt(channelId),
+    targetUserId: BigInt(userId),
+    actorId: BigInt(actorId)
+  })
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Kick thành viên khỏi channel thành công',
+    data: result
+  }
+
+  res.json(response)
+}
+
+export const leaveChannelController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId } = req.params as ChannelIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+
+  const result = await channelServices.leaveChannel(BigInt(channelId), BigInt(userId))
+
+  // Các member còn lại refresh danh sách thành viên.
+  emitChannelMembersUpdated({
+    channelId: BigInt(channelId),
+    eventName: 'channel_member_removed'
+  })
+
+  // Đồng bộ các tab / thiết bị khác của chính người rời kênh.
+  emitToUser(BigInt(userId), 'channel_member_left', {
+    channelId: result.channelId,
+    channelName: result.channelName,
+    workspaceId: result.workspaceId,
+    inviteToken: null
+  })
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Rời khỏi channel thành công',
+    data: result
+  }
+
+  res.json(response)
+}
+
+export const closeChannelController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId } = req.params as ChannelIdParams
+  const { user_id: actorId } = req.decode_authorization as TokenPayload
+
+  const result = await channelServices.closeChannel(BigInt(channelId), BigInt(actorId))
+
+  await emitChannelDeleted({
+    channelId: BigInt(channelId),
+    channelName: result.channelName,
+    workspaceId: result.workspaceId,
+    actorId: BigInt(actorId)
+  })
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Đóng channel thành công',
     data: result
   }
 

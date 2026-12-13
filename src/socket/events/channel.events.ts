@@ -36,6 +36,21 @@ export interface ChannelRequestResolvedPayload extends ChannelEventBase {
   resolvedByName: string
 }
 
+/** User bị kick khỏi channel (gửi riêng người bị kick qua room `user:{id}`) */
+export interface ChannelMemberKickedPayload extends ChannelEventBase {
+  type: 'member'
+  userId: string
+  kickedById: string
+  kickedByName: string
+}
+
+/** Kênh bị đóng (soft delete) - gửi tới từng member ACTIVE qua room `user:{id}`. */
+export interface ChannelDeletedPayload extends ChannelEventBase {
+  type: 'deleted'
+  deletedById: string
+  deletedByName: string
+}
+
 /** Lời mời được chính user đó accept / reject (đồng bộ tab khác của B) */
 export interface ChannelInviteResolvedPayload extends ChannelEventBase {
   type: 'invite'
@@ -95,6 +110,61 @@ export interface ChannelPinUpdatedPayload {
   pinnedBy: string
   pinnedByName: string | null
   pinnedAt: string
+}
+
+/**
+ * Payload của `message_reaction_updated`.
+ *
+ * `reactions` là trạng thái ĐẦY ĐỦ của tin nhắn sau khi đổi (không phải delta)
+ * → client chỉ cần thay thế, không cộng dồn → event tới muộn/trùng vẫn hội tụ đúng.
+ */
+export interface MessageReactionUpdatedPayload {
+  channelId: string
+  messageId: string
+  actorId: string
+  reactions: {
+    emoji: string
+    unified: string
+    shortcode: string
+    count: number
+    userIds: string[]
+    users: {
+      id: string
+      fullName: string | null
+      username: string | null
+      avatar: string | null
+    }[]
+    reactedByMe: boolean
+  }[]
+}
+
+/**
+ * Payload của `message_recalled`.
+ *
+ * Không gửi nội dung (đã bị xoá) → client chỉ cần id để thay tin nhắn
+ * thành placeholder "Tin nhắn đã được thu hồi".
+ */
+export interface MessageRecalledPayload {
+  channelId: string
+  messageId: string
+  /** Người thu hồi (luôn là sender của tin nhắn). */
+  senderId: string
+}
+
+/**
+ * Payload của `message_edited`.
+ *
+ * Gửi kèm content mới để client cập nhật thẳng vào list,
+ * không cần refetch lại cả trang tin nhắn.
+ */
+export interface MessageEditedPayload {
+  channelId: string
+  messageId: string
+  content: string
+  /** ISO string của Message.updatedAt sau khi update. */
+  updatedAt: string
+  /** Người sửa (luôn là sender của tin nhắn). */
+  senderId: string
 }
 
 /**
@@ -166,8 +236,8 @@ export const emitToInviteAdmins = (adminIds: bigint[], payload: unknown): void =
  */
 export const emitChannelMembersUpdated = async (params: { channelId: bigint; eventName: string }): Promise<number> => {
   // 1. Lấy channel + role của TỪNG member ACTIVE (1 query duy nhất)
-  const channel = await databaseServices.prisma.channel.findUnique({
-    where: { id: params.channelId },
+  const channel = await databaseServices.prisma.channel.findFirst({
+    where: { id: params.channelId, deletedAt: null },
     select: {
       id: true,
       name: true,
@@ -215,6 +285,46 @@ export const emitChannelPinUpdated = (channelId: bigint, payload: ChannelPinUpda
   if (!io) return
 
   io.to(Socket_Room.channel(channelId.toString())).emit('channel_pin_updated', payload)
+}
+
+/**
+ * Bắn socket `message_recalled` tới room `channel:{channelId}`.
+ *
+ * Cùng lý do với pin/reaction: chỉ user đang mở channel cần thấy tin biến mất ngay.
+ * KHÔNG đi qua `receive_message` → không tăng unread, không tạo preview.
+ */
+export const emitMessageRecalled = (channelId: bigint, payload: MessageRecalledPayload): void => {
+  const io = getIO()
+  if (!io) return
+
+  io.to(Socket_Room.channel(channelId.toString())).emit('message_recalled', payload)
+}
+
+/**
+ * Bắn socket `message_edited` tới room `channel:{channelId}`.
+ *
+ * Cùng lý do với recall/reaction: chỉ user đang mở channel cần thấy tin đổi ngay.
+ * KHÔNG đi qua `receive_message` → không tăng unread, không tạo preview.
+ */
+export const emitMessageEdited = (channelId: bigint, payload: MessageEditedPayload): void => {
+  const io = getIO()
+  if (!io) return
+
+  io.to(Socket_Room.channel(channelId.toString())).emit('message_edited', payload)
+}
+
+/**
+ * Bắn socket `message_reaction_updated` tới room `channel:{channelId}`.
+ *
+ * Vì sao dùng room channel (giống `emitChannelPinUpdated`):
+ * - Chỉ user ĐANG MỞ channel mới cần thấy chip cảm xúc đổi ngay.
+ * - Không đi qua `receive_message` → không tăng unread, không tạo preview/notification.
+ */
+export const emitMessageReactionUpdated = (channelId: bigint, payload: MessageReactionUpdatedPayload): void => {
+  const io = getIO()
+  if (!io) return
+
+  io.to(Socket_Room.channel(channelId.toString())).emit('message_reaction_updated', payload)
 }
 
 /**
@@ -302,8 +412,8 @@ const getWorkspaceRole = async (
 
 const getChannelContext = async (channelId: bigint): Promise<ChannelEventBase> => {
   const [channel, activeInvite] = await Promise.all([
-    databaseServices.prisma.channel.findUnique({
-      where: { id: channelId },
+    databaseServices.prisma.channel.findFirst({
+      where: { id: channelId, deletedAt: null },
       select: { id: true, name: true, workspaceId: true }
     }),
     databaseServices.prisma.channelInvite.findFirst({
@@ -942,5 +1052,88 @@ export const notifyChannelMemberRoleUpdated = async (params: {
     })
   } catch (err) {
     console.error('[channel.events] notifyChannelMemberRoleUpdated thất bại:', err)
+  }
+}
+
+/**
+ * Kick thành viên khỏi channel (Phase 2).
+ *
+ * - Tạo notification `CHANNEL_MEMBER_KICKED` cho người bị kick.
+ * - Emit `channel_member_kicked` riêng cho người bị kick.
+ * - Emit `channel_member_removed` cho các member còn lại (tái dùng
+ *   `emitChannelMembersUpdated` ở controller).
+ */
+export const notifyChannelMemberKicked = async (params: {
+  channelId: bigint
+  targetUserId: bigint
+  actorId: bigint
+}): Promise<void> => {
+  try {
+    const ctx = await getChannelContext(params.channelId)
+    const actor = await getUserBrief(params.actorId)
+
+    await pushNotification({
+      userId: params.targetUserId,
+      type: NotificationType.CHANNEL_MEMBER_KICKED,
+      title: `Bạn đã bị xóa khỏi kênh ${ctx.channelName ?? 'kênh chat'}`,
+      body: `${actor.name} đã xóa bạn khỏi ${ctx.channelName ?? 'kênh chat'}`,
+      actorId: params.actorId,
+      channelId: params.channelId,
+      workspaceId: ctx.workspaceId ? BigInt(ctx.workspaceId) : null,
+      metadata: {
+        channelName: ctx.channelName,
+        action: 'kicked'
+      }
+    })
+
+    emitToUser(params.targetUserId, 'channel_member_kicked', {
+      ...ctx,
+      type: 'member',
+      userId: params.targetUserId.toString(),
+      kickedById: actor.id,
+      kickedByName: actor.name
+    })
+  } catch (err) {
+    console.error('[channel.events] notifyChannelMemberKicked thất bại:', err)
+  }
+}
+
+/**
+ * Bắn socket `channel_deleted` tới toàn bộ member ACTIVE của kênh vừa đóng.
+ *
+ * Không dùng `Socket_Room.channel` vì user đang ở sidebar / tab khác cũng phải
+ * biết kênh đã biến mất. Kênh đã bị đánh cờ `deletedAt` nên context truyền vào
+ * từ kết quả `closeChannel` thay vì query lại channel.
+ */
+export const emitChannelDeleted = async (params: {
+  channelId: bigint
+  channelName: string | null
+  workspaceId: string | null
+  actorId: bigint
+}): Promise<void> => {
+  try {
+    const [actor, members] = await Promise.all([
+      getUserBrief(params.actorId),
+      databaseServices.prisma.channelMember.findMany({
+        where: { channelId: params.channelId, status: MemberStatus.ACTIVE },
+        select: { userId: true }
+      })
+    ])
+
+    const payload: ChannelDeletedPayload = {
+      type: 'deleted',
+      channelId: params.channelId.toString(),
+      channelName: params.channelName,
+      workspaceId: params.workspaceId,
+      inviteToken: null,
+      deletedById: actor.id,
+      deletedByName: actor.name
+    }
+
+    for (const member of members) {
+      emitToUser(member.userId, 'channel_deleted', payload)
+    }
+  } catch (err) {
+    console.error('[channel.events] emitChannelDeleted thất bại:', err)
   }
 }

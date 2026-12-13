@@ -100,7 +100,8 @@ export const getChannelWorkspaceId = async (channelId: string): Promise<number |
   // 2. Cache miss → query DB
   const channel = await databaseServices.prisma.channel.findFirst({
     where: {
-      id: BigInt(channelId)
+      id: BigInt(channelId),
+      deletedAt: null
     },
     select: { workspaceId: true }
   })
@@ -129,7 +130,8 @@ export const getChannelType = async (channelId: string): Promise<ChannelType | n
   // 2. Cache miss → query DB
   const channel = await databaseServices.prisma.channel.findFirst({
     where: {
-      id: BigInt(channelId)
+      id: BigInt(channelId),
+      deletedAt: null
     },
     select: { type: true }
   })
@@ -152,7 +154,8 @@ export const getChannelLatestMessageId = async (channelId: string): Promise<bigi
   const message = await databaseServices.prisma.message.findFirst({
     where: {
       channelId: BigInt(channelId),
-      messageType: { not: MessageType.CONFIG }
+      messageType: { not: MessageType.CONFIG },
+      deletedAt: null
     },
     orderBy: { id: 'desc' },
     select: { id: true }
@@ -270,8 +273,8 @@ export const getChannelPermissionContext = async (
   }
 
   // 2. Cache miss → query DB (1 lần gom cả channel + member của user)
-  const channel = await databaseServices.prisma.channel.findUnique({
-    where: { id: BigInt(channelId) },
+  const channel = await databaseServices.prisma.channel.findFirst({
+    where: { id: BigInt(channelId), deletedAt: null },
     select: {
       id: true,
       workspaceId: true,

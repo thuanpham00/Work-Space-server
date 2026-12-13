@@ -158,6 +158,7 @@ class FriendService {
         channel: {
           workspace: null,
           type: ChannelType.DM,
+          deletedAt: null,
           ...(friendSearch && {
             members: {
               some: {
@@ -194,7 +195,12 @@ class FriendService {
     if (channelIds.length === 0) return []
 
     const messages = await databaseServices.prisma.message.findMany({
-      where: { channelId: { in: channelIds }, messageType: { not: 'CONFIG' } },
+      where: {
+        channelId: { in: channelIds },
+        messageType: { not: 'CONFIG' },
+        // Tin đã thu hồi không hiện làm "tin nhắn gần nhất" ở danh sách bạn bè.
+        deletedAt: null
+      },
       orderBy: { createdAt: 'desc' },
       include: {
         sender: {

@@ -127,6 +127,29 @@ export const pinMessageSchema = z.object({
 
 export type PinMessageBody = z.infer<typeof pinMessageSchema>
 
+// Schema body cho route chỉnh sửa tin nhắn
+export const editMessageSchema = z.object({
+  content: z.string().trim().min(1, 'Nội dung tin nhắn không được để trống').max(4000, 'Tin nhắn tối đa 4000 ký tự')
+})
+
+export type EditMessageBody = z.infer<typeof editMessageSchema>
+
+export const reactionBodySchema = z.object({
+  unified: z.string().min(1, 'Emoji không được để trống'),
+  shortcode: z.string().optional(),
+  emoji: z.string().optional()
+})
+
+export type ReactionBody = z.infer<typeof reactionBodySchema>
+
+// Schema query cho route gỡ cảm xúc tin nhắn.
+// Dùng query string thay vì body vì DELETE body không được mọi proxy giữ lại.
+export const reactionQuerySchema = z.object({
+  unified: z.string().min(1, 'Emoji không được để trống')
+})
+
+export type ReactionQuery = z.infer<typeof reactionQuerySchema>
+
 // Schema body cho route admin invite user vào channel
 export const inviteUserBodySchema = z.object({
   userId: z.string().min(1, 'ID user được mời không được để trống')

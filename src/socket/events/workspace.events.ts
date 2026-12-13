@@ -37,6 +37,19 @@ export const emitWorkspaceMembersUpdated = async (params: {
   return targets.length
 }
 
+/**
+ * Đồng bộ danh sách workspace ở sidebar khi owner vừa tạo workspace mới.
+ *
+ * Chỉ emit cho chính owner: người khác chưa là member nên chưa thấy workspace,
+ * emit cho họ là vô ích. Mục đích là đồng bộ các TAB / THIẾT BỊ khác của owner —
+ * tab vừa tạo đã tự navigate nên việc refresh cache là idempotent.
+ */
+export const emitWorkspaceCreated = (params: { workspaceId: bigint; ownerId: bigint }): void => {
+  emitToUser(params.ownerId, 'workspace_created', {
+    workspaceId: params.workspaceId.toString()
+  })
+}
+
 export const emitWorkspaceCategoriesUpdated = async (params: { workspaceId: bigint }): Promise<void> => {
   try {
     // Chỉ OWNER mới quản lý được chủ đề → chỉ owner cần đồng bộ.

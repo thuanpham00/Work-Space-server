@@ -5,12 +5,16 @@ import httpStatus from '~/constants/httpStatus'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { Workspace, WorkspaceMembersTree } from '~/models/responses/workspace.response'
-import { UpdateWorkspaceBody } from '~/models/schemas/workspace.schema'
+import { UpdateWorkspaceBody, CreateWorkspaceBody } from '~/models/schemas/workspace.schema'
 import { WorkspaceIdParams } from '~/models/schemas/user.schemas'
 import workspaceServices from '~/services/workspace.services'
 import r2Services from '~/services/r2.services'
 import { getUploadedFile } from '~/middlewares/upload.middlewares'
-import { emitWorkspaceMembersUpdated, notifyWorkspacePolicyUpdated } from '~/socket/events/workspace.events'
+import {
+  emitWorkspaceCreated,
+  emitWorkspaceMembersUpdated,
+  notifyWorkspacePolicyUpdated
+} from '~/socket/events/workspace.events'
 
 export const getWorkspaceUserController = async (req: AuthenticatedRequest, res: Response) => {
   const { user_id } = req.decode_authorization as TokenPayload
@@ -25,6 +29,25 @@ export const getWorkspaceUserController = async (req: AuthenticatedRequest, res:
   }
 
   res.json(response)
+}
+
+export const createWorkspaceController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const payload = req.body as CreateWorkspaceBody
+
+  const workspace = await workspaceServices.createWorkspace(BigInt(user_id), payload)
+
+  // Đồng bộ các TAB / THIẾT BỊ khác của owner (tab đang mở ListMenu).
+  emitWorkspaceCreated({ workspaceId: BigInt(workspace.id), ownerId: BigInt(user_id) })
+
+  const response: ApiResponse<{ workspace: Workspace }> = {
+    message: 'Tạo workspace thành công',
+    data: {
+      workspace
+    }
+  }
+
+  res.status(httpStatus.CREATED).json(response)
 }
 
 export const getWorkspaceDetailController = async (req: AuthenticatedRequest, res: Response) => {
@@ -117,6 +140,28 @@ export const uploadWorkspaceAvatarController = async (req: AuthenticatedRequest,
   const link = `workspace/${workspaceId}`
 
   const result = await r2Services.uploadImage(buffer, link)
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Upload ảnh thành công',
+    data: result
+  }
+
+  res.status(httpStatus.CREATED).json(response)
+}
+
+/**
+ * Upload ảnh đại diện TRƯỚC khi có workspace (dùng cho modal tạo workspace).
+ *
+ * Khác `uploadWorkspaceAvatarController`:
+ * - Không cần `workspaceId` (workspace chưa tồn tại) → không check quyền owner.
+ * - Ảnh vào folder `workspace/pending`; client nhận `url` rồi gửi kèm trong
+ *   body `POST /workspaces` (`avatar: url`).
+ */
+export const uploadWorkspaceAvatarDraftController = async (req: AuthenticatedRequest, res: Response) => {
+  const imageFile = getUploadedFile(req, 'avatar')
+
+  const buffer = fs.readFileSync(imageFile.filepath)
+  const result = await r2Services.uploadImage(buffer, 'workspace/pending')
 
   const response: ApiResponse<typeof result> = {
     message: 'Upload ảnh thành công',

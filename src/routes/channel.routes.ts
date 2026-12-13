@@ -1,10 +1,13 @@
 import { Router } from 'express'
 import {
   acceptInviteController,
+  addReactionController,
   approveJoinRequestController,
   cancelJoinRequestController,
+  closeChannelController,
   createChannelController,
   createInviteLinkController,
+  editMessageController,
   getActiveInviteLinkController,
   getChannelAttachmentsController,
   getChannelDetailController,
@@ -15,8 +18,12 @@ import {
   getPinnedMessagesController,
   getUnreadChannelController,
   inviteUserToChannelController,
+  kickChannelMemberController,
+  leaveChannelController,
   pinMessageController,
   rejectInviteController,
+  recallMessageController,
+  removeReactionController,
   rejectJoinRequestController,
   requestJoinChannelController,
   revokeInviteController,
@@ -37,8 +44,11 @@ import {
   channelIdAndUserIdParamSchema,
   channelIdSchema,
   channelUploadIdSchema,
+  editMessageSchema,
   inviteUserBodySchema,
   pinMessageSchema,
+  reactionBodySchema,
+  reactionQuerySchema,
   updateChannelMemberRoleSchema
 } from '~/models/schemas/user.schemas'
 import {
@@ -117,6 +127,46 @@ router.delete(
   validateParams(channelIdAndMessageIdParamSchema),
   channelMemberValidator,
   asyncHandler(unpinMessageController)
+)
+
+// thu hồi tin nhắn của chính mình (soft delete, chỉ sender được thu hồi)
+router.delete(
+  '/:channelId/messages/:messageId',
+  accessTokenValidator,
+  validateParams(channelIdAndMessageIdParamSchema),
+  channelMemberValidator,
+  asyncHandler(recallMessageController)
+)
+
+// chỉnh sửa tin nhắn của chính mình (chỉ sender được sửa)
+router.patch(
+  '/:channelId/messages/:messageId',
+  accessTokenValidator,
+  validateParams(channelIdAndMessageIdParamSchema),
+  channelMemberValidator,
+  validate(editMessageSchema),
+  asyncHandler(editMessageController)
+)
+
+// thả cảm xúc lên 1 tin nhắn (mọi MEMBER đều thả được, kể cả channel DM)
+router.post(
+  '/:channelId/messages/:messageId/reactions',
+  accessTokenValidator,
+  validateParams(channelIdAndMessageIdParamSchema),
+  channelMemberValidator,
+  validate(reactionBodySchema),
+  asyncHandler(addReactionController)
+)
+
+// gỡ cảm xúc khỏi 1 tin nhắn (chỉ gỡ được cảm xúc của chính mình)
+// emoji truyền qua query `?unified=...` vì DELETE body không được mọi proxy giữ lại
+router.delete(
+  '/:channelId/messages/:messageId/reactions',
+  accessTokenValidator,
+  validateParams(channelIdAndMessageIdParamSchema),
+  validateQuery(reactionQuerySchema),
+  channelMemberValidator,
+  asyncHandler(removeReactionController)
 )
 
 // lấy tin nhắn của phòng chat dựa trên channelId
@@ -325,6 +375,35 @@ router.patch(
   channelOwnerValidator,
   validate(updateChannelMemberRoleSchema),
   asyncHandler(updateChannelMemberRoleController)
+)
+
+// Tự rời khỏi channel (ADMIN/MEMBER; OWNER phải xóa kênh)
+// Phải khai báo TRƯỚC '/:channelId/members/:userId' để 'me' không bị parse thành userId.
+router.delete(
+  '/:channelId/members/me',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  channelMemberValidator,
+  asyncHandler(leaveChannelController)
+)
+
+// Đóng kênh (soft delete) - chỉ channel OWNER, kiểm tra role trong service.
+router.delete(
+  '/:channelId',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  channelMemberValidator,
+  asyncHandler(closeChannelController)
+)
+
+// Channel OWNER/ADMIN kick thành viên (OWNER: ADMIN/MEMBER, ADMIN: MEMBER)
+router.delete(
+  '/:channelId/members/:userId',
+  accessTokenValidator,
+  validateParams(channelIdAndUserIdParamSchema),
+  channelMemberValidator,
+  requireChannelAdmin,
+  asyncHandler(kickChannelMemberController)
 )
 
 export default router

@@ -1,9 +1,10 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @typescript-eslint/no-unsafe-function-type */
 import { Request, Response, NextFunction } from 'express'
 import { ErrorWithStatus } from '../constants/errors'
 
-export const errorHandler = (err: any, _req: Request, res: Response) => {
+export const errorHandler = (err: any, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof ErrorWithStatus) {
     res.status(err.status).json({
       message: err.message
@@ -20,9 +21,6 @@ export const errorHandler = (err: any, _req: Request, res: Response) => {
     })
     return
   }
-
-  // Các lỗi khác
-  console.error('Error:', err)
 
   res.status(500).json({
     message: 'Internal Server Error'

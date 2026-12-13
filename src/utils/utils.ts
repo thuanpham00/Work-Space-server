@@ -9,6 +9,25 @@ import databaseServices from '~/services/database.services'
 import { randomBytes } from 'crypto'
 import { PrismaClient } from '~/generated/prisma/client'
 
+/**
+ * Dựng lại ký tự emoji từ codepoint hex ("1f44d", "2764-fe0f").
+ *
+ * Bảng `emojis` chỉ lưu `unicode` (canonical key) nên khi trả response
+ * cần chuyển ngược lại ký tự để client render trực tiếp.
+ */
+export const unifiedToEmoji = (unified: string): string => {
+  try {
+    return unified
+      .split('-')
+      .filter(Boolean)
+      .map((part) => String.fromCodePoint(parseInt(part, 16)))
+      .join('')
+  } catch {
+    // Codepoint rác (dữ liệu cũ / sai format) → trả nguyên key để không crash response.
+    return unified
+  }
+}
+
 export type AccessTokenStatus = 'valid' | 'expired' | 'invalid'
 export const checkAccessToken = async (access_token: string): Promise<AccessTokenStatus> => {
   try {

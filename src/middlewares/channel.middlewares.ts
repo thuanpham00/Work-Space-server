@@ -260,8 +260,8 @@ export const checkChannelExistAndUserIsMember = async (
     })
   }
 
-  const findChannel = await databaseServices.prisma.channel.findUnique({
-    where: { id: BigInt(channelIdRaw) },
+  const findChannel = await databaseServices.prisma.channel.findFirst({
+    where: { id: BigInt(channelIdRaw), deletedAt: null },
     select: { id: true, workspaceId: true }
   })
 
@@ -300,8 +300,8 @@ export const checkChannelExistOnly = async (req: AuthenticatedRequest, _res: Res
     })
   }
 
-  const findChannel = await databaseServices.prisma.channel.findUnique({
-    where: { id: BigInt(channelIdRaw) },
+  const findChannel = await databaseServices.prisma.channel.findFirst({
+    where: { id: BigInt(channelIdRaw), deletedAt: null },
     select: { id: true, workspaceId: true, type: true, isPrivate: true }
   })
 

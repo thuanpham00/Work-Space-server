@@ -77,7 +77,8 @@ function buildUserWhere(meId: bigint, searchTerm: string): Prisma.UserWhereInput
 function buildChannelWhere(searchTerm: string): Prisma.ChannelWhereInput {
   const where: Prisma.ChannelWhereInput = {
     NOT: { OR: [{ type: ChannelType.DM }] },
-    isPrivate: false
+    isPrivate: false,
+    deletedAt: null
   }
   if (searchTerm) {
     where.OR = [

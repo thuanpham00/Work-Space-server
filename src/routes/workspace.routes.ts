@@ -1,16 +1,18 @@
 import { Router } from 'express'
 import {
+  createWorkspaceController,
   getWorkspaceDetailController,
   getWorkspaceMembersTreeController,
   getWorkspaceUserController,
   updateWorkspaceController,
-  uploadWorkspaceAvatarController
+  uploadWorkspaceAvatarController,
+  uploadWorkspaceAvatarDraftController
 } from '~/controllers/workspace.controller'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
 import { asyncHandler, validate, validateParams } from '~/middlewares/errorHandler.middlewares'
 import { checkActiveMembershipValidator, workspaceOwnerValidator } from '~/middlewares/workspace.middlewares'
 import { uploadMiddleware } from '~/middlewares/upload.middlewares'
-import { updateWorkspaceSchema } from '~/models/schemas/workspace.schema'
+import { createWorkspaceSchema, updateWorkspaceSchema } from '~/models/schemas/workspace.schema'
 import { workspaceIdParamSchema } from '~/models/schemas/user.schemas'
 import categoryChannelRoutes from '~/routes/categoryChannel.routes'
 
@@ -18,6 +20,12 @@ const router = Router()
 
 // lấy thông tin workspace của user hiện tại (workspace của user và workspace mà user là thành viên)
 router.get('/', accessTokenValidator, asyncHandler(getWorkspaceUserController))
+
+// tạo workspace mới (kèm chủ đề + kênh mẫu tuỳ chọn) — owner là user đang đăng nhập
+router.post('/', accessTokenValidator, validate(createWorkspaceSchema), asyncHandler(createWorkspaceController))
+
+// upload ảnh đại diện TRƯỚC khi tạo workspace (chưa có workspaceId)
+router.post('/avatar', accessTokenValidator, uploadMiddleware(), asyncHandler(uploadWorkspaceAvatarDraftController))
 
 // lấy thông tin workspace của user hiện tại gồm ds channel của workspace (yêu cầu user là ACTIVE member)
 router.get(
