@@ -44,6 +44,7 @@ import { CreateInviteLinkBody } from '~/models/schemas/workspace.schema'
 import {
   emitChannelCreated,
   emitChannelDeleted,
+  emitChannelLinkUpdated,
   emitChannelMembersUpdated,
   emitChannelPinUpdated,
   emitMessageEdited,
@@ -156,7 +157,11 @@ export const createChannelController = async (req: AuthenticatedRequest, res: Re
 export const updateChannelController = async (req: AuthenticatedRequest, res: Response) => {
   const { channelId } = req.params as ChannelIdParams
   const { user_id: actorId } = req.decode_authorization as TokenPayload
-  const channel = await channelServices.updateChannel(BigInt(channelId), req.body as UpdateChannelBody)
+  const { revokedInviteCodes, createdInviteCode, ...channel } = await channelServices.updateChannel(
+    BigInt(channelId),
+    req.body as UpdateChannelBody,
+    BigInt(actorId)
+  )
 
   // So sánh giá trị CŨ vs MỚI để biết chính xác field nào thực sự đổi
   // → chỉ tạo notification khi có thay đổi thật (tránh spam chuông).
@@ -176,15 +181,10 @@ export const updateChannelController = async (req: AuthenticatedRequest, res: Re
       : null
 
   if (action) {
-    // `notifyChannelUpdated` tự:
-    //  - tạo notification cho toàn bộ member ACTIVE (trừ actor)
-    //  - emit socket `channel_updated` cho toàn bộ member (kể cả actor) → UI cập nhật
     await notifyChannelUpdated({
       channelId: BigInt(channelId),
       actorId: BigInt(actorId),
       action,
-      // Luôn truyền `isPrivate` thật của channel (kể cả nhánh info) vì client
-      // dùng nó để đồng bộ store `updateChannelMeta` (icon 🔒/Hash).
       isPrivate: channel.isPrivate,
       changedFields: privacyChanged ? [] : changedFields
     })
@@ -193,6 +193,30 @@ export const updateChannelController = async (req: AuthenticatedRequest, res: Re
     await emitChannelMembersUpdated({
       channelId: BigInt(channelId),
       eventName: 'channel_updated'
+    })
+  }
+
+  // Đổi privacy có thể đổi link mời:
+  // - Public → private: link ACTIVE bị thu hồi.
+  // - Private → public: tạo link mới (không hết hạn) nếu chưa có.
+  // Emit để client invalidate cache `linkInviteChannel` (input link ở MemberModal/Settings).
+  for (const code of revokedInviteCodes) {
+    await emitChannelLinkUpdated({
+      channelId: BigInt(channelId),
+      actorId: BigInt(actorId),
+      code,
+      expiresAt: null,
+      action: 'revoked'
+    })
+  }
+
+  if (createdInviteCode) {
+    await emitChannelLinkUpdated({
+      channelId: BigInt(channelId),
+      actorId: BigInt(actorId),
+      code: createdInviteCode,
+      expiresAt: null,
+      action: 'created'
     })
   }
 
@@ -219,6 +243,15 @@ export const createInviteLinkController = async (req: AuthenticatedRequest, res:
   }
 
   const invite = await channelServices.createInviteLink(BigInt(channelId), BigInt(user_id), ttlSeconds)
+
+  // Mọi member (có quyền mời) đang mở modal ở tab/thiết bị khác → đồng bộ link mới.
+  await emitChannelLinkUpdated({
+    channelId: BigInt(channelId),
+    actorId: BigInt(user_id),
+    code: invite.code,
+    expiresAt: invite.expiresAt,
+    action: 'created'
+  })
 
   const response: ApiResponse<{
     code: string
@@ -250,6 +283,14 @@ export const revokeInviteLinkController = async (req: AuthenticatedRequest, res:
   }
 
   const invite = await channelServices.revokeInviteLink(BigInt(channelId), code, BigInt(user_id))
+
+  await emitChannelLinkUpdated({
+    channelId: BigInt(channelId),
+    actorId: BigInt(user_id),
+    code: invite.code,
+    expiresAt: invite.expiresAt,
+    action: 'revoked'
+  })
 
   const response: ApiResponse<{ code: string; status: string; revokedAt: string | null }> = {
     message: 'Thu hồi link thành công',
@@ -513,7 +554,9 @@ export const getChannelStatusController = async (req: AuthenticatedRequest, res:
   const { channelId } = req.params as ChannelIdParams
   const { user_id: userId } = req.decode_authorization as TokenPayload
 
-  const { channel } = await channelServices.getChannelStatus(BigInt(channelId), BigInt(userId))
+  const { channel } = await channelServices.getChannelStatus(BigInt(channelId), BigInt(userId), {
+    allowPrivate: true
+  })
 
   const response: ApiResponse<{ channel: ChannelStatus }> = {
     message: 'Lấy trạng thái channel thành công',

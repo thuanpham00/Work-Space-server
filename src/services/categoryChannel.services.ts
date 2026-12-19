@@ -23,9 +23,10 @@ class CategoryChannelService {
   }
 
   async createCategoryChannel(workspaceId: bigint, name: string) {
-    const workspace = await databaseServices.prisma.workspace.findUnique({
+    const workspace = await databaseServices.prisma.workspace.findFirst({
       where: {
-        id: workspaceId
+        id: workspaceId,
+        deletedAt: null
       }
     })
 
@@ -76,9 +77,10 @@ class CategoryChannelService {
   }
 
   async getCategoriesByWorkspaceId(workspaceId: bigint) {
-    const workspace = await databaseServices.prisma.workspace.findUnique({
+    const workspace = await databaseServices.prisma.workspace.findFirst({
       where: {
-        id: workspaceId
+        id: workspaceId,
+        deletedAt: null
       }
     })
 

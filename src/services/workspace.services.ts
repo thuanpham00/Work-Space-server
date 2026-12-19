@@ -13,6 +13,7 @@ import {
 } from '~/models/responses/workspace.response'
 import databaseServices from '~/services/database.services'
 import { invalidateChannelMembers, invalidateChannelPermissionContext } from '~/services/redis.services'
+import { invalidateUnread, removeActiveChannel } from '~/services/unread.services'
 import { generateUniqueInviteCode } from '~/utils/utils'
 import type { CreateWorkspaceBody, UpdateWorkspaceBody } from '~/models/schemas/workspace.schema'
 import type { Prisma } from '~/generated/prisma/client'
@@ -258,6 +259,7 @@ class Workspace {
   async getWorkspacesOfUser(userId: bigint): Promise<WorkspaceResponse[]> {
     const workspaces = await databaseServices.prisma.workspace.findMany({
       where: {
+        deletedAt: null,
         OR: [{ ownerId: userId }, { members: { some: { userId, status: MemberStatus.ACTIVE } } }]
       },
       include: {
@@ -307,6 +309,7 @@ class Workspace {
         avatar: workspace.avatar ? workspace.avatar : null,
         createdAt: workspace.createdAt.toISOString(),
         updatedAt: workspace.updatedAt.toISOString(),
+        deletedAt: workspace.deletedAt?.toISOString() ?? null,
         role: role,
         categories
       }
@@ -315,9 +318,10 @@ class Workspace {
 
   // có
   async getWorkSpaceDetail(workspaceId: bigint, userId: bigint): Promise<WorkspaceResponse | null> {
-    const workspace = await databaseServices.prisma.workspace.findUnique({
+    const workspace = await databaseServices.prisma.workspace.findFirst({
       where: {
-        id: workspaceId
+        id: workspaceId,
+        deletedAt: null
       },
       include: {
         categories: {
@@ -378,6 +382,7 @@ class Workspace {
       avatar: workspace.avatar ? workspace.avatar : null,
       createdAt: workspace.createdAt.toISOString(),
       updatedAt: workspace.updatedAt.toISOString(),
+      deletedAt: workspace.deletedAt?.toISOString() ?? null,
       role: findMember.role as WorkspaceMemberRole,
       categories
     }
@@ -393,8 +398,8 @@ class Workspace {
    * Chỉ lấy member ACTIVE của từng channel (không tính PENDING, LEFT hay BANNED).
    */
   async getWorkspaceMembersTree(workspaceId: bigint, userId: bigint): Promise<WorkspaceMembersTree> {
-    const workspace = await databaseServices.prisma.workspace.findUnique({
-      where: { id: workspaceId },
+    const workspace = await databaseServices.prisma.workspace.findFirst({
+      where: { id: workspaceId, deletedAt: null },
       select: {
         id: true,
         name: true,
@@ -514,8 +519,8 @@ class Workspace {
     workspaceId: bigint,
     payload: UpdateWorkspaceBody
   ): Promise<(WorkspaceResponse & { previousPolicy: ChannelCreationPolicy | null }) | null> {
-    const existingWorkspace = await databaseServices.prisma.workspace.findUnique({
-      where: { id: workspaceId },
+    const existingWorkspace = await databaseServices.prisma.workspace.findFirst({
+      where: { id: workspaceId, deletedAt: null },
       select: { channelCreationPolicy: true }
     })
 
@@ -560,6 +565,85 @@ class Workspace {
       updatedAt: workspace.updatedAt.toISOString(),
       role: WorkspaceMemberRole.OWNER,
       previousPolicy: existingWorkspace.channelCreationPolicy as ChannelCreationPolicy
+    }
+  }
+
+  /**
+   * Đóng workspace (soft delete) - chỉ workspace OWNER.
+   *
+   * - Đánh cờ `deletedAt`/`deletedById` cho workspace, KHÔNG xóa data.
+   * - Đóng luôn toàn bộ channel active của workspace: mọi query channel chỉ lọc
+   *   `channel.deletedAt` nên nếu bỏ bước này user vẫn dùng được API channel.
+   * - Dọn Redis cho từng channel (unread, active channel, member cache, permission context).
+   * - Không chạy `syncWorkspaceMember`: quyền truy cập đã bị chặn bởi `workspace.deletedAt`,
+   *   đổi member sang LEFT sẽ sai nghĩa.
+   */
+  async closeWorkspace(workspaceId: bigint, actorId: bigint) {
+    const workspace = await databaseServices.prisma.workspace.findFirst({
+      where: { id: workspaceId, deletedAt: null },
+      select: {
+        id: true,
+        name: true,
+        ownerId: true,
+        members: {
+          where: { userId: actorId },
+          select: { role: true, status: true }
+        },
+        channels: {
+          where: { deletedAt: null },
+          select: { id: true }
+        }
+      }
+    })
+
+    if (!workspace) {
+      throw new ErrorWithStatus({
+        message: 'Workspace không tồn tại',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    const actor = workspace.members[0]
+    const isOwner =
+      workspace.ownerId === actorId ||
+      (actor?.status === MemberStatus.ACTIVE && actor?.role === WorkspaceMemberRole.OWNER)
+
+    if (!isOwner) {
+      throw new ErrorWithStatus({
+        message: 'Chỉ owner workspace được đóng workspace',
+        status: httpStatus.FORBIDDEN
+      })
+    }
+
+    const now = new Date()
+
+    await databaseServices.prisma.$transaction(async (tx) => {
+      await tx.workspace.update({
+        where: { id: workspaceId },
+        data: { deletedAt: now, deletedById: actorId }
+      })
+
+      // Đóng toàn bộ channel active trong cùng transaction.
+      await tx.channel.updateMany({
+        where: { workspaceId, deletedAt: null },
+        data: { deletedAt: now, deletedById: actorId }
+      })
+    })
+
+    // Dọn cache sau commit (lỗi cache không được làm fail request đã đóng xong).
+    for (const channel of workspace.channels) {
+      const channelIdStr = channel.id.toString()
+      await invalidateUnread(channelIdStr)
+      await removeActiveChannel(channelIdStr)
+      await invalidateChannelMembers(channel.id)
+      await invalidateChannelPermissionContext(channel.id)
+    }
+
+    return {
+      workspaceId: workspaceId.toString(),
+      workspaceName: workspace.name,
+      deletedById: actorId.toString(),
+      closedChannelIds: workspace.channels.map((c) => c.id.toString())
     }
   }
 }

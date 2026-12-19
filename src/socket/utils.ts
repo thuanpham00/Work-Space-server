@@ -251,6 +251,8 @@ export const handleSendMessage = async (
       content: string
       message_type: MessageType
       files: Media[]
+      /** Id tin gốc khi reply (chuỗi số, optional). */
+      reply_to_id?: string
     }
   }
 ) => {
@@ -258,12 +260,32 @@ export const handleSendMessage = async (
   const channelId = Number(data.channel_id)
   const isFiles = data.files.length > 0
 
+  // Validate tin gốc: phải tồn tại, cùng channel, chưa thu hồi và không phải tin hệ thống.
+  // Không hợp lệ → gửi như tin thường thay vì chặn tin mới.
+  let replyToId: bigint | null = null
+  const rawReplyToId = Number(data.reply_to_id)
+  if (data.reply_to_id && Number.isFinite(rawReplyToId) && rawReplyToId > 0) {
+    const replyToMessage = await databaseServices.prisma.message.findUnique({
+      where: { id: BigInt(rawReplyToId) },
+      select: { id: true, channelId: true, deletedAt: true, messageType: true }
+    })
+
+    const isValidReply =
+      replyToMessage !== null &&
+      replyToMessage.channelId === BigInt(channelId) &&
+      replyToMessage.deletedAt === null &&
+      replyToMessage.messageType !== MessageType.CONFIG
+
+    if (isValidReply) replyToId = replyToMessage.id
+  }
+
   const res = await databaseServices.prisma.message.create({
     data: {
       channelId,
       senderId: Number(user_id),
       content: data.content,
       messageType: data.message_type,
+      replyToId,
       createdAt: new Date(),
       updatedAt: new Date()
     },
@@ -290,11 +312,36 @@ export const handleSendMessage = async (
     io.to(Socket_Room.channel(channelId.toString())).emit('receive_attachments', attachments)
   }
 
+  // Preview tin gốc để client render ngay (không cần refetch). Cùng shape với REST.
+  const replyTo = replyToId
+    ? await databaseServices.prisma.message.findUnique({
+        where: { id: replyToId },
+        select: {
+          id: true,
+          senderId: true,
+          content: true,
+          messageType: true,
+          deletedAt: true,
+          sender: { select: { id: true, fullName: true, username: true } }
+        }
+      })
+    : null
+
   const response = {
     ...res,
     attachments,
     // Tin mới chưa có cảm xúc → luôn trả mảng rỗng để client không phải check undefined.
-    reactions: []
+    reactions: [],
+    replyTo: replyTo
+      ? {
+          id: replyTo.id.toString(),
+          senderId: replyTo.senderId.toString(),
+          content: replyTo.content,
+          messageType: replyTo.messageType,
+          deletedAt: replyTo.deletedAt?.toISOString() ?? null,
+          sender: { ...replyTo.sender, id: replyTo.sender.id.toString() }
+        }
+      : null
   }
 
   // Cache latest message đã cũ (vừa có message mới) → xoá để lần đọc sau

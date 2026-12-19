@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { configChannel } from '~/constants/channel'
+import { configChannel, INVITE_LINK_CREATE_COOLDOWN_MS } from '~/constants/channel'
 import {
   ChannelMemberRole,
   ChannelType,
@@ -224,6 +224,20 @@ class ChannelService {
           pinned: {
             select: { id: true }
           },
+          // Tin gốc để client render preview; vẫn trả về khi đã thu hồi (deletedAt != null)
+          // → client hiển thị "Tin nhắn gốc đã bị xóa" thay vì mất ngữ cảnh.
+          replyTo: {
+            select: {
+              id: true,
+              senderId: true,
+              content: true,
+              messageType: true,
+              deletedAt: true,
+              sender: {
+                select: { id: true, fullName: true, username: true }
+              }
+            }
+          },
           // Cảm xúc của tin nhắn → gộp lại thành ReactionGroup ở bước map bên dưới.
           reactions: {
             orderBy: { createdAt: 'asc' },
@@ -260,6 +274,7 @@ class ChannelService {
     const messagesWithNicknames = messages.map((message) => {
       const sender = message.sender
       const nickname = sender.channelNicknames[0]?.nickname
+      const replyTo = message.replyTo
       return {
         ...message,
         isPinned: message.pinned !== null,
@@ -267,6 +282,17 @@ class ChannelService {
         pinned: undefined,
         // `reactions` thô (rows) → gộp thành ReactionGroup[] theo emoji.
         reactions: groupReactionRows(message.reactions, currentUserId),
+        // Chuẩn hoá BigInt → string để khớp type client (Message.replyTo).
+        replyTo: replyTo
+          ? {
+              id: replyTo.id.toString(),
+              senderId: replyTo.senderId.toString(),
+              content: replyTo.content,
+              messageType: replyTo.messageType,
+              deletedAt: replyTo.deletedAt?.toISOString() ?? null,
+              sender: { ...replyTo.sender, id: replyTo.sender.id.toString() }
+            }
+          : null,
         sender: {
           ...sender,
           nickname: nickname ?? null,
@@ -322,7 +348,7 @@ class ChannelService {
     }
   }
 
-  async getChannelStatus(channelId: bigint, userId: bigint) {
+  async getChannelStatus(channelId: bigint, userId: bigint, options: { allowPrivate?: boolean } = {}) {
     const [channelMember, quantityMembers, channel] = await Promise.all([
       databaseServices.prisma.channelMember.findUnique({
         where: {
@@ -387,6 +413,22 @@ class ChannelService {
             }
           })
         : null
+
+    // Mặc định không trả metadata của kênh riêng tư cho người ngoài: link mời của kênh
+    // private không hợp lệ, và đây cũng là lớp chặn cuối nếu kênh vừa chuyển private
+    // sau khi `getChannelByInviteCode` đã kiểm tra (TOCTOU) → 404 thay vì lộ dữ liệu.
+    if (!options.allowPrivate && channel?.isPrivate) {
+      const isMember =
+        channelMember !== null &&
+        (channelMember.status === MemberStatus.ACTIVE || channelMember.status === MemberStatus.PENDING_INVITE)
+
+      if (!isMember) {
+        throw new ErrorWithStatus({
+          message: 'Link mời không hợp lệ hoặc đã hết hạn',
+          status: httpStatus.NOTFOUND
+        })
+      }
+    }
 
     return {
       channel: {
@@ -490,7 +532,7 @@ class ChannelService {
     }
   }
 
-  async updateChannel(channelId: bigint, body: UpdateChannelBody) {
+  async updateChannel(channelId: bigint, body: UpdateChannelBody, actorId: bigint) {
     // Kiểm tra channel có tồn tại không
     const existingChannel = await databaseServices.prisma.channel.findFirst({
       where: { id: channelId, deletedAt: null }
@@ -524,10 +566,63 @@ class ChannelService {
     if (body.categoryId !== undefined) updateData.categoryId = BigInt(body.categoryId)
     if (body.isPrivate !== undefined) updateData.isPrivate = body.isPrivate
 
-    const updatedChannel = await databaseServices.prisma.channel.update({
-      where: { id: channelId },
-      data: updateData
+    const privacyChanged = body.isPrivate !== undefined && body.isPrivate !== existingChannel.isPrivate
+
+    // Đổi privacy:
+    // - Public → private: link mời trở nên vô dụng (request-join chặn private) và
+    //   còn làm lộ tên/mô tả/thành viên kênh private cho ai đang giữ link
+    //   → thu hồi toàn bộ link ACTIVE ngay, coi như admin đã "đóng cửa".
+    // - Private → public: kênh public luôn có link để chia sẻ (giống kênh mới tạo)
+    //   → tạo link không hết hạn nếu chưa có link ACTIVE nào.
+    //
+    // Cập nhật channel + xử lý link trong CÙNG transaction: không có khoảng thời gian
+    // kênh đã private nhưng link vẫn ACTIVE (hoặc ngược lại) nếu request lỗi giữa chừng.
+    const result = await databaseServices.prisma.$transaction(async (tx) => {
+      const updated = await tx.channel.update({
+        where: { id: channelId },
+        data: updateData
+      })
+
+      if (!privacyChanged) return { channel: updated, revoked: [], created: null }
+
+      const activeInvites = await tx.channelInvite.findMany({
+        where: { channelId, status: ChannelInviteStatus.ACTIVE },
+        select: { id: true, code: true }
+      })
+
+      // Dùng `updated.isPrivate` (giá trị thật trong transaction), không dùng body.
+      if (updated.isPrivate) {
+        if (activeInvites.length === 0) return { channel: updated, revoked: [], created: null }
+
+        await tx.channelInvite.updateMany({
+          where: { id: { in: activeInvites.map((invite) => invite.id) } },
+          data: {
+            status: ChannelInviteStatus.REVOKED,
+            revokedAt: new Date(),
+            revokedById: actorId
+          }
+        })
+
+        return { channel: updated, revoked: activeInvites.map((invite) => invite.code), created: null }
+      }
+
+      // Private → public: đã có link ACTIVE thì giữ nguyên, chưa có thì tạo mới.
+      if (activeInvites.length > 0) return { channel: updated, revoked: [], created: null }
+
+      const invite = await tx.channelInvite.create({
+        data: {
+          code: await generateUniqueInviteCode(tx),
+          channelId,
+          status: ChannelInviteStatus.ACTIVE,
+          expiresAt: null,
+          createdById: actorId
+        }
+      })
+
+      return { channel: updated, revoked: [], created: invite.code }
     })
+
+    const { channel: updatedChannel, revoked: revokedInviteCodes, created: createdInviteCode } = result
 
     // Đổi `isPrivate` (public ↔ private) là thuộc tính CHUNG của channel → cache phân quyền
     // của MỌI user trong channel cũng phải xoá.
@@ -548,8 +643,8 @@ class ChannelService {
       isPrivate: updatedChannel.isPrivate,
       createdAt: updatedChannel.createdAt.toISOString(),
       updatedAt: updatedChannel.updatedAt.toISOString(),
-      // Giá trị CŨ — controller dùng để biết chính xác field nào thực sự đổi
-      // → chỉ tạo notification khi có thay đổi thật (tránh spam chuông).
+      revokedInviteCodes,
+      createdInviteCode,
       previous: {
         name: existingChannel.name,
         description: existingChannel.description,
@@ -746,11 +841,18 @@ class ChannelService {
   }
 
   async getActiveInviteLink(channelId: bigint) {
+    const now = new Date()
+
     const invite = await databaseServices.prisma.channelInvite.findFirst({
       where: {
         channelId,
-        status: ChannelInviteStatus.ACTIVE,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }]
+        status: ChannelInviteStatus.ACTIVE
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        createdBy: {
+          select: { id: true, fullName: true, username: true }
+        }
       }
     })
 
@@ -761,9 +863,24 @@ class ChannelService {
       })
     }
 
+    // Link ACTIVE nhưng đã quá hạn: vẫn trả về kèm isExpired để UI phân biệt
+    // "chưa từng có link" (404) với "link vừa hết hạn" (200 + isExpired).
+    // Không revoke ở đây: GET là thao tác đọc, việc dọn do job định kỳ đảm nhận.
+    const isExpired = invite.expiresAt !== null && invite.expiresAt.getTime() <= now.getTime()
+
     return {
+      code: invite.code,
       url: `${envConfig.frontend_url}/invite/${invite.code}`,
-      expiresAt: invite.expiresAt ? invite.expiresAt.toISOString() : null
+      expiresAt: invite.expiresAt ? invite.expiresAt.toISOString() : null,
+      isExpired,
+      createdBy: invite.createdBy
+        ? {
+            id: invite.createdBy.id.toString(),
+            fullName: invite.createdBy.fullName,
+            username: invite.createdBy.username
+          }
+        : null,
+      createdAt: invite.createdAt.toISOString()
     }
   }
 
@@ -771,6 +888,8 @@ class ChannelService {
    * Tạo link invite mới cho channel (OWNER/ADMIN).
    * - Revoke link ACTIVE cũ (nếu có) trước khi tạo mới → atomic.
    * - ttlSeconds: number = TTL giây; null = không hết hạn; undefined = mặc định 7 ngày.
+   * - Cooldown: đang có link ACTIVE tạo < 15 phút trước thì chặn (tránh rotate liên tục
+   *   làm vô hiệu link đang chia sẻ). Link đã hết hạn thì được tạo ngay.
    */
   async createInviteLink(channelId: bigint, userId: bigint, ttlSeconds?: number | null) {
     // Tính expiresAt
@@ -785,6 +904,27 @@ class ChannelService {
     }
 
     return await databaseServices.prisma.$transaction(async (tx) => {
+      // 0. Cooldown: link ACTIVE còn hạn vừa được tạo < INVITE_LINK_CREATE_COOLDOWN_MS
+      const activeLink = await tx.channelInvite.findFirst({
+        where: {
+          channelId,
+          status: ChannelInviteStatus.ACTIVE,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }]
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true }
+      })
+
+      if (activeLink) {
+        const remainingMs = activeLink.createdAt.getTime() + INVITE_LINK_CREATE_COOLDOWN_MS - Date.now()
+        if (remainingMs > 0) {
+          throw new ErrorWithStatus({
+            message: `Vừa tạo link mới, vui lòng chờ ${Math.ceil(remainingMs / 60000)} phút trước khi tạo lại`,
+            status: httpStatus.TOO_MANY_REQUESTS
+          })
+        }
+      }
+
       // 1. Revoke tất cả link ACTIVE của channel
       await tx.channelInvite.updateMany({
         where: {
@@ -841,6 +981,29 @@ class ChannelService {
         revokedById: userId
       }
     })
+  }
+
+  /**
+   * Dọn link ACTIVE đã quá hạn → REVOKED (job định kỳ gọi).
+   *
+   * Lý do: link hết hạn không còn dùng được nhưng vẫn mang status ACTIVE trong DB,
+   * làm sai lệch giả định "mỗi channel tối đa 1 link ACTIVE" và phình dữ liệu rác.
+   * `revokedById = null` vì đây là hết hạn tự nhiên, không phải ai thu hồi.
+   */
+  async cleanupExpiredInviteLinks() {
+    const result = await databaseServices.prisma.channelInvite.updateMany({
+      where: {
+        status: ChannelInviteStatus.ACTIVE,
+        expiresAt: { not: null, lte: new Date() }
+      },
+      data: {
+        status: ChannelInviteStatus.REVOKED,
+        revokedAt: new Date(),
+        revokedById: null
+      }
+    })
+
+    return result.count
   }
 
   async getChannelRequests(channelId: bigint) {

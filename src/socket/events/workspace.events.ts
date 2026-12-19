@@ -57,7 +57,7 @@ export const emitWorkspaceCategoriesUpdated = async (params: { workspaceId: bigi
     // HOẶC member có `role = OWNER && status = ACTIVE` → lấy cả 2 nguồn.
     const [workspace, ownerMembers] = await Promise.all([
       databaseServices.prisma.workspace.findUnique({
-        where: { id: params.workspaceId },
+        where: { id: params.workspaceId, deletedAt: null },
         select: { ownerId: true }
       }),
       databaseServices.prisma.workspaceMember.findMany({
@@ -103,7 +103,7 @@ export const notifyWorkspacePolicyUpdated = async (params: {
   try {
     const [workspace, actor] = await Promise.all([
       databaseServices.prisma.workspace.findUnique({
-        where: { id: params.workspaceId },
+        where: { id: params.workspaceId, deletedAt: null },
         select: { id: true, name: true }
       }),
       getUserBrief(params.actorId)
@@ -148,5 +148,43 @@ export const notifyWorkspacePolicyUpdated = async (params: {
     )
   } catch (err) {
     console.error('[workspace.events] notifyWorkspacePolicyUpdated thất bại:', err)
+  }
+}
+
+/**
+ * Bắn socket `workspace_closed` tới toàn bộ member ACTIVE của workspace vừa đóng.
+ *
+ * Không dùng room workspace vì user đang ở sidebar / tab khác cũng phải biết.
+ * Workspace đã bị đánh cờ `deletedAt` nên context (tên, người đóng) truyền vào
+ * từ kết quả `closeWorkspace` thay vì query lại workspace.
+ */
+export const emitWorkspaceClosed = async (params: {
+  workspaceId: bigint
+  workspaceName: string | null
+  actorId: bigint
+}): Promise<void> => {
+  try {
+    const [actor, members] = await Promise.all([
+      getUserBrief(params.actorId),
+      databaseServices.prisma.workspaceMember.findMany({
+        where: { workspaceId: params.workspaceId, status: MemberStatus.ACTIVE },
+        select: { userId: true }
+      })
+    ])
+
+    const payload = {
+      workspaceId: params.workspaceId.toString(),
+      workspaceName: params.workspaceName,
+      closedById: actor.id,
+      closedByName: actor.name
+    }
+
+    for (const member of members) {
+      // Lọc online trước rồi mới emit → không spam socket cho user offline.
+      if (!(await isUserOnline(Number(member.userId)))) continue
+      emitToUser(member.userId, 'workspace_closed', payload)
+    }
+  } catch (err) {
+    console.error('[workspace.events] emitWorkspaceClosed thất bại:', err)
   }
 }

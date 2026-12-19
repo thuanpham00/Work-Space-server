@@ -27,8 +27,8 @@ export const checkActiveMembershipValidator = async (req: AuthenticatedRequest, 
   const userId = BigInt(user_id)
   const workspaceId = BigInt(workspaceIdRaw)
 
-  const findWorkspace = await databaseServices.prisma.workspace.findUnique({
-    where: { id: workspaceId },
+  const findWorkspace = await databaseServices.prisma.workspace.findFirst({
+    where: { id: workspaceId, deletedAt: null },
     select: { id: true }
   })
 
@@ -103,8 +103,8 @@ export const workspaceOwnerValidator = async (req: AuthenticatedRequest, _res: R
     })
   }
 
-  const workspace = await databaseServices.prisma.workspace.findUnique({
-    where: { id: workspaceId },
+  const workspace = await databaseServices.prisma.workspace.findFirst({
+    where: { id: workspaceId, deletedAt: null },
     select: {
       id: true,
       ownerId: true,

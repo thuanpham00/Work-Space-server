@@ -90,6 +90,35 @@ export const canManageMembersValidator = async (req: AuthenticatedRequest, _res:
 }
 
 /**
+ * Tầng 2b: chỉ kênh công khai mới dùng được link mời.
+ *
+ * Link mời chỉ có ý nghĩa với kênh public: người nhận link sẽ gửi yêu cầu tham
+ * gia (`request-join`), mà route đó chặn kênh riêng tư (chỉ mời trực tiếp được).
+ * Kênh riêng tư → 403 để không tạo ra link không dùng được.
+ *
+ * Yêu cầu `channelMemberValidator` chạy trước (đã set `req.channel.isPrivate`).
+ */
+export const publicChannelOnlyValidator = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const { isPrivate } = req.channel ?? {}
+
+  if (isPrivate === undefined) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không phải thành viên của channel này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  if (isPrivate) {
+    throw new ErrorWithStatus({
+      message: 'Kênh riêng tư không hỗ trợ link mời',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  next()
+}
+
+/**
  * Tầng 3: Quyền "quản trị" channel — chỉ OWNER/ADMIN.
  *
  * Dùng chung cho các thao tác:
@@ -193,8 +222,8 @@ export const canCreateChannelValidator = async (req: AuthenticatedRequest, _res:
     })
   }
 
-  const workspace = await databaseServices.prisma.workspace.findUnique({
-    where: { id: category.workspaceId },
+  const workspace = await databaseServices.prisma.workspace.findFirst({
+    where: { id: category.workspaceId, deletedAt: null },
     select: {
       id: true,
       ownerId: true,

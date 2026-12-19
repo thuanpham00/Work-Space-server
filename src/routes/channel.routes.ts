@@ -66,6 +66,7 @@ import {
   channelOwnerValidator,
   checkChannelExistAndUserIsMember,
   checkChannelExistOnly,
+  publicChannelOnlyValidator,
   requireChannelAdmin
 } from '~/middlewares/channel.middlewares'
 const router = Router()
@@ -202,13 +203,16 @@ router.get(
 )
 
 // GET link ACTIVE hiện tại
-// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
+// MEMBER được XEM link trên kênh public (không tạo/thu hồi được - xem 2 route dưới),
+// OWNER/ADMIN được xem trên mọi kênh.
+// Link chỉ dùng được ở kênh public → publicChannelOnlyValidator chặn kênh riêng tư.
 router.get(
   '/:channelId/link',
   accessTokenValidator,
   validateParams(channelIdSchema),
   channelMemberValidator,
   canManageMembersValidator,
+  publicChannelOnlyValidator,
   asyncHandler(getActiveInviteLinkController)
 )
 
@@ -265,25 +269,29 @@ router.patch(
 )
 
 // Tạo link mới
-// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
+// Chỉ OWNER/ADMIN được TẠO link (MEMBER chỉ xem qua route GET ở trên).
+// Link chỉ dùng được ở kênh public → publicChannelOnlyValidator chặn kênh riêng tư.
 router.post(
   '/:channelId/link',
   accessTokenValidator,
   validateParams(channelIdSchema),
   validate(createInviteLinkSchema),
   channelMemberValidator,
-  canManageMembersValidator,
+  requireChannelAdmin,
+  publicChannelOnlyValidator,
   asyncHandler(createInviteLinkController)
 )
 
 // Thu hồi link
-// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
+// Chỉ OWNER/ADMIN được THU HỒI link (MEMBER chỉ xem qua route GET ở trên).
+// Link chỉ dùng được ở kênh public → publicChannelOnlyValidator chặn kênh riêng tư.
 router.patch(
   '/:channelId/link/:code/revoke',
   accessTokenValidator,
   validateParams(channelIdAndCodeParamSchema),
   channelMemberValidator,
-  canManageMembersValidator,
+  requireChannelAdmin,
+  publicChannelOnlyValidator,
   asyncHandler(revokeInviteLinkController)
 )
 

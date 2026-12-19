@@ -11,6 +11,7 @@ import workspaceServices from '~/services/workspace.services'
 import r2Services from '~/services/r2.services'
 import { getUploadedFile } from '~/middlewares/upload.middlewares'
 import {
+  emitWorkspaceClosed,
   emitWorkspaceCreated,
   emitWorkspaceMembersUpdated,
   notifyWorkspacePolicyUpdated
@@ -78,6 +79,30 @@ export const getWorkspaceMembersTreeController = async (req: AuthenticatedReques
     data: {
       membersTree: tree
     }
+  }
+
+  res.json(response)
+}
+
+/**
+ * Đóng workspace (soft delete) - chỉ OWNER workspace (middleware đã chặn).
+ * Đóng kèm toàn bộ channel active bên trong; socket `workspace_closed` ở phase sau.
+ */
+export const closeWorkspaceController = async (req: AuthenticatedRequest, res: Response) => {
+  const { workspaceId } = req.params as WorkspaceIdParams
+  const { user_id: actorId } = req.decode_authorization as TokenPayload
+
+  const result = await workspaceServices.closeWorkspace(BigInt(workspaceId), BigInt(actorId))
+
+  await emitWorkspaceClosed({
+    workspaceId: BigInt(workspaceId),
+    workspaceName: result.workspaceName,
+    actorId: BigInt(actorId)
+  })
+
+  const response: ApiResponse<typeof result> = {
+    message: 'Đóng workspace thành công',
+    data: result
   }
 
   res.json(response)

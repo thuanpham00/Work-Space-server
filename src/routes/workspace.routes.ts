@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import {
+  closeWorkspaceController,
   createWorkspaceController,
   getWorkspaceDetailController,
   getWorkspaceMembersTreeController,
@@ -64,6 +65,15 @@ router.post(
   workspaceOwnerValidator,
   uploadMiddleware(),
   asyncHandler(uploadWorkspaceAvatarController)
+)
+
+// Đóng workspace (soft delete) - chỉ OWNER workspace.
+router.delete(
+  '/:workspaceId',
+  accessTokenValidator,
+  validateParams(workspaceIdParamSchema),
+  workspaceOwnerValidator,
+  asyncHandler(closeWorkspaceController)
 )
 
 // CRUD category của workspace

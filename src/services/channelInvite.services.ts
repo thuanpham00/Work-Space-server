@@ -14,6 +14,7 @@ class ChannelInvite {
             name: true,
             description: true,
             type: true,
+            isPrivate: true,
             createdAt: true,
             deletedAt: true
           }
@@ -21,9 +22,12 @@ class ChannelInvite {
       }
     })
 
+    // Kênh private: link mời không hợp lệ (request-join bị chặn) và tuyệt đối không
+    // được trả metadata của kênh → coi như link không tồn tại.
     if (
       !invite ||
       invite.channel.deletedAt !== null ||
+      invite.channel.isPrivate ||
       invite.status !== ChannelInviteStatus.ACTIVE ||
       (invite.expiresAt !== null && invite.expiresAt.getTime() <= Date.now())
     ) {

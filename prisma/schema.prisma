@@ -206,6 +206,9 @@ model Workspace {
   channelCreationPolicy ChannelCreationPolicy @default(OWNER_ONLY) @map("channel_creation_policy")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
+  // Soft delete: đóng workspace chỉ đánh cờ, mọi query đọc phải lọc deletedAt: null.
+  deletedAt   DateTime? @map("deleted_at")
+  deletedById BigInt?   @map("deleted_by_id")
 
   owner      User?             @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: SetNull, map: "workspaces_owner_id_fkey")
   members    WorkspaceMember[]
@@ -213,6 +216,7 @@ model Workspace {
   channels   Channel[]
 
   @@index([ownerId])
+  @@index([deletedAt])
   @@map("workspaces")
 }
 

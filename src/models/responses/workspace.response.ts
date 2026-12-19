@@ -59,6 +59,7 @@ export interface Workspace {
   channelCreationPolicy: ChannelCreationPolicy
   createdAt: string
   updatedAt: string
+  deletedAt?: string | null
   role: WorkspaceMemberRole
   categories?: WorkspaceCategory[]
 }
@@ -108,8 +109,12 @@ export interface PaginatedInviteSearch {
 }
 
 export interface InviteLinkData {
+  code: string
   url: string
   expiresAt: string | null
+  isExpired: boolean
+  createdBy: { id: string; fullName: string | null; username: string | null } | null
+  createdAt: string
 }
 
 export interface RevokeInviteLinkResponse {

@@ -6,6 +6,7 @@ import { emitToUser, pushNotification } from '~/socket/events/utils.events'
 import { getChannelPermissionContext, getUserBrief } from '~/services/redis.services'
 import { getIO } from '~/socket/socket-instance'
 import { Socket_Room } from '~/socket/utils'
+import { envConfig } from '~/utils/config'
 
 export interface ChannelEventBase {
   channelId: string
@@ -269,6 +270,59 @@ export const emitChannelMembersUpdated = async (params: { channelId: bigint; eve
 }
 
 /**
+ * Bắn socket `channel_link_updated` khi link mời của channel bị thay đổi
+ * (tạo link mới → link cũ bị thu hồi, hoặc thu hồi thủ công).
+ *
+ * Vì sao KHÔNG dùng `Socket_Room.channel(channelId)`:
+ * - Link mời hiện ở `ChannelSettingsModal` và `ChannelMemberModal`, user có thể
+ *   đang mở modal mà không "mở" channel → room channel không chứa họ.
+ * - Ai từng copy link cũ (mọi member có quyền mời) đều cần biết link đã đổi
+ *   → emit từng user qua room `user:{id}` giống `emitChannelMembersUpdated`.
+ *
+ * Payload: `{ channelId, channelName, workspaceId, action, code, url, expiresAt, actorId }`.
+ * Client chỉ cần `channelId` để invalidate `["linkInviteChannel", channelId]`.
+ */
+export const emitChannelLinkUpdated = async (params: {
+  channelId: bigint
+  actorId: bigint
+  code: string
+  expiresAt: Date | null
+  action: 'created' | 'revoked'
+}): Promise<void> => {
+  try {
+    const channel = await databaseServices.prisma.channel.findFirst({
+      where: { id: params.channelId, deletedAt: null },
+      select: {
+        id: true,
+        name: true,
+        workspaceId: true,
+        members: { where: { status: MemberStatus.ACTIVE }, select: { userId: true } }
+      }
+    })
+
+    if (!channel) return
+
+    const payload = {
+      channelId: channel.id.toString(),
+      channelName: channel.name,
+      workspaceId: channel.workspaceId ? channel.workspaceId.toString() : null,
+      action: params.action,
+      code: params.code,
+      // Tạo mới → có link để copy; thu hồi → không còn link.
+      url: params.action === 'created' ? `${envConfig.frontend_url}/invite/${params.code}` : null,
+      expiresAt: params.expiresAt ? params.expiresAt.toISOString() : null,
+      actorId: params.actorId.toString()
+    }
+
+    for (const member of channel.members) {
+      emitToUser(member.userId, 'channel_link_updated', payload)
+    }
+  } catch (err) {
+    console.error('[channel.events] emitChannelLinkUpdated thất bại:', err)
+  }
+}
+
+/**
  * Bắn socket `channel_pin_updated` tới room `channel:{channelId}`.
  *
  * Vì sao DÙNG `Socket_Room.channel(channelId)` (khác với `emitChannelMembersUpdated`):
@@ -350,7 +404,7 @@ export const emitChannelCreated = async (params: {
   try {
     const [workspace, ownerMembers] = await Promise.all([
       databaseServices.prisma.workspace.findUnique({
-        where: { id: params.workspaceId },
+        where: { id: params.workspaceId, deletedAt: null },
         select: { ownerId: true }
       }),
       databaseServices.prisma.workspaceMember.findMany({

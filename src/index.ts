@@ -19,6 +19,7 @@ import { errorHandler } from '~/middlewares/errorHandler.middlewares'
 import { initialSocket } from '~/socket/socket'
 import { closeRedisAdapter } from '~/socket/redis.adapter'
 import { cleanupIdlePresence } from '~/services/presence.services'
+import channelServices from '~/services/channel.services'
 import { startUnreadWorker } from '~/queues/unread.worker'
 import { startUnreadAggregator } from '~/queues/unread.aggregator'
 import { scheduleReconcileJob, startReconcileWorker } from '~/queues/reconcile.worker'
@@ -101,6 +102,18 @@ const start = async () => {
     setInterval(() => {
       cleanupIdlePresence().catch((err) => console.error('[Presence cleanup]', err))
     }, 60_000)
+
+    // Dọn link mời đã hết hạn (vẫn ACTIVE trong DB) mỗi 10 phút.
+    const cleanupInviteLinks = () =>
+      channelServices
+        .cleanupExpiredInviteLinks()
+        .then((count) => {
+          if (count > 0) console.log(`[Invite link cleanup] đã thu hồi ${count} link hết hạn`)
+        })
+        .catch((err) => console.error('[Invite link cleanup]', err))
+
+    cleanupInviteLinks()
+    setInterval(cleanupInviteLinks, 10 * 60_000)
 
     // Giữ reference để đóng khi shutdown
     shutdownHandles.push(() => reconcileWorker.close())
