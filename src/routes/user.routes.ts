@@ -12,6 +12,7 @@ import {
   updateUser,
   uploadImageController
 } from '../controllers/user.controller'
+import { getUserRelationController } from '../controllers/relation.controller'
 import { asyncHandler, validate, validateParams } from '../middlewares/errorHandler.middlewares'
 import { uploadMiddleware } from '~/middlewares/upload.middlewares'
 import {
@@ -50,6 +51,14 @@ router.get(
   accessTokenValidator,
   validateParams(userIdParamSchema),
   asyncHandler(getUserStatusController)
+)
+
+// lấy quan hệ (friend / blocked / stranger...) giữa user hiện tại và user đó
+router.get(
+  '/:userId/relation',
+  accessTokenValidator,
+  validateParams(userIdParamSchema),
+  asyncHandler(getUserRelationController)
 )
 
 // cập nhật thông tin user hiện tại

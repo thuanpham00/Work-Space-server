@@ -23,6 +23,7 @@ import {
   invalidateChannelMembers,
   invalidateChannelPermissionContext
 } from './redis.services'
+import { assertNotBlocked } from './relation.services'
 import { getUnreadCountForUser, invalidateUnread, removeActiveChannel } from './unread.services'
 
 /** 1 row reaction thô của Prisma (đủ field để gộp). */
@@ -188,14 +189,33 @@ class ChannelService {
     }
   }
 
+  /**
+   * Mốc "đã xóa tới đâu" của user trong channel (null = chưa từng xóa).
+   * Tin có id <= mốc bị ẩn với riêng user này - dùng chung cho mọi query đọc tin.
+   */
+  async getClearedUpToMessageId(channelId: bigint, userId: bigint): Promise<bigint | null> {
+    const member = await databaseServices.prisma.channelMember.findUnique({
+      where: { channelId_userId: { channelId, userId } },
+      select: { clearedUpToMessageId: true }
+    })
+    return member?.clearedUpToMessageId ?? null
+  }
+
   async getMessagesForDM(channelId: bigint, limit: number, page: number, currentUserId: bigint) {
+    // "Xóa cuộc trò chuyện" là per-user: chỉ ẩn tin cũ với chính người xóa.
+    const clearedUpTo = await this.getClearedUpToMessageId(channelId, currentUserId)
+
+    // Điều kiện chung cho cả danh sách lẫn count → phân trang không lệch.
+    const where: Prisma.MessageWhereInput = {
+      channelId,
+      // Tin đã thu hồi không hiện trong khung chat.
+      deletedAt: null,
+      ...(clearedUpTo !== null ? { id: { gt: clearedUpTo } } : {})
+    }
+
     const [messages, total] = await Promise.all([
       databaseServices.prisma.message.findMany({
-        where: {
-          channelId,
-          // Tin đã thu hồi không hiện trong khung chat.
-          deletedAt: null
-        },
+        where,
         take: limit,
         skip: (page - 1) * limit,
         orderBy: {
@@ -233,6 +253,15 @@ class ChannelService {
               content: true,
               messageType: true,
               deletedAt: true,
+              // Đính kèm của tin gốc → client render thumbnail ảnh / tên file trong reply preview.
+              attachments: {
+                select: {
+                  id: true,
+                  fileName: true,
+                  fileUrl: true,
+                  mimeType: true
+                }
+              },
               sender: {
                 select: { id: true, fullName: true, username: true }
               }
@@ -263,11 +292,7 @@ class ChannelService {
         }
       }),
       databaseServices.prisma.message.count({
-        where: {
-          channelId,
-          // Không tính tin đã thu hồi vào tổng phân trang.
-          deletedAt: null
-        }
+        where
       })
     ])
 
@@ -283,16 +308,24 @@ class ChannelService {
         // `reactions` thô (rows) → gộp thành ReactionGroup[] theo emoji.
         reactions: groupReactionRows(message.reactions, currentUserId),
         // Chuẩn hoá BigInt → string để khớp type client (Message.replyTo).
-        replyTo: replyTo
-          ? {
-              id: replyTo.id.toString(),
-              senderId: replyTo.senderId.toString(),
-              content: replyTo.content,
-              messageType: replyTo.messageType,
-              deletedAt: replyTo.deletedAt?.toISOString() ?? null,
-              sender: { ...replyTo.sender, id: replyTo.sender.id.toString() }
-            }
-          : null,
+        // Tin gốc đã bị user này "xóa cuộc trò chuyện" → không lộ nội dung.
+        replyTo:
+          replyTo && (clearedUpTo === null || replyTo.id > clearedUpTo)
+            ? {
+                id: replyTo.id.toString(),
+                senderId: replyTo.senderId.toString(),
+                content: replyTo.content,
+                messageType: replyTo.messageType,
+                deletedAt: replyTo.deletedAt?.toISOString() ?? null,
+                attachments: replyTo.attachments.map((attachment) => ({
+                  id: attachment.id.toString(),
+                  fileName: attachment.fileName,
+                  fileUrl: attachment.fileUrl,
+                  mimeType: attachment.mimeType
+                })),
+                sender: { ...replyTo.sender, id: replyTo.sender.id.toString() }
+              }
+            : null,
         sender: {
           ...sender,
           nickname: nickname ?? null,
@@ -307,14 +340,80 @@ class ChannelService {
     }
   }
 
-  async getAttachmentsForChannel(channelId: bigint, limit: number, page: number, type: string) {
+  /**
+   * "Xóa cuộc trò chuyện" phía user (kiểu WhatsApp).
+   *
+   * Không xóa row nào: set `ChannelMember.clearedUpToMessageId = max(message.id)` của channel
+   * → mọi query đọc tin của user này lọc `id > mốc`. Người kia giữ nguyên lịch sử.
+   * Đồng thời đẩy `lastReadMessageId` lên mốc để unread về 0.
+   */
+  async clearConversation(channelId: bigint, userId: bigint) {
+    const channel = await databaseServices.prisma.channel.findFirst({
+      where: { id: channelId, deletedAt: null },
+      select: { type: true }
+    })
+
+    if (!channel) {
+      throw new ErrorWithStatus({
+        message: 'Không tìm thấy channel',
+        status: httpStatus.NOTFOUND
+      })
+    }
+
+    if (channel.type !== ChannelType.DM) {
+      throw new ErrorWithStatus({
+        message: 'Chỉ xóa được cuộc trò chuyện DM',
+        status: httpStatus.BAD_REQUESTED
+      })
+    }
+
+    return await databaseServices.prisma.$transaction(async (tx) => {
+      const maxMessage = await tx.message.findFirst({
+        where: { channelId },
+        orderBy: { id: 'desc' },
+        select: { id: true }
+      })
+
+      const clearedUpToMessageId = maxMessage?.id ?? null
+
+      const member = await tx.channelMember.update({
+        where: { channelId_userId: { channelId, userId } },
+        data: { clearedUpToMessageId, clearedAt: new Date() },
+        select: { clearedUpToMessageId: true, clearedAt: true }
+      })
+
+      if (clearedUpToMessageId !== null) {
+        await tx.channelReadState.upsert({
+          where: { userId_channelId: { userId, channelId } },
+          create: {
+            userId,
+            channelId,
+            lastReadMessageId: clearedUpToMessageId,
+            lastReadAt: new Date()
+          },
+          update: {
+            lastReadMessageId: clearedUpToMessageId,
+            lastReadAt: new Date()
+          }
+        })
+      }
+
+      return member
+    })
+  }
+
+  async getAttachmentsForChannel(channelId: bigint, userId: bigint, limit: number, page: number, type: string) {
+    // "Xóa cuộc trò chuyện" là per-user → panel media không được lộ attachment của tin đã ẩn.
+    const clearedUpTo = await this.getClearedUpToMessageId(channelId, userId)
+
     // lấy danh sách tin nhắn thuộc về channelId từ đó lấy danh sách attachments
 
     // nếu type === image thì attachment.mimeType.startsWith("image/")
     // nếu type === file thì !attachment.mimeType.startsWith("image/")
     const where = {
       message: {
-        channelId
+        channelId,
+        ...(clearedUpTo !== null ? { id: { gt: clearedUpTo } } : {})
       },
       mimeType:
         type === AttachmentType.IMAGE
@@ -1053,6 +1152,15 @@ class ChannelService {
   }
 
   async getFriendsToInviteChannel(userId: bigint, channelId: bigint, search: string, page: number, limit: number) {
+    // Người đã chặn (2 chiều) không được hiện trong list mời.
+    const blocks = await databaseServices.prisma.userBlock.findMany({
+      where: {
+        OR: [{ blockerId: userId }, { blockedId: userId }]
+      },
+      select: { blockerId: true, blockedId: true }
+    })
+    const blockedUserIds = blocks.map((b) => (b.blockerId === userId ? b.blockedId : b.blockerId))
+
     const existingMembers = await databaseServices.prisma.channelMember.findMany({
       where: {
         channelId,
@@ -1062,7 +1170,7 @@ class ChannelService {
       },
       select: { userId: true }
     })
-    const excludedUserIds = existingMembers.map((m) => m.userId)
+    const excludedUserIds = [...existingMembers.map((m) => m.userId), ...blockedUserIds]
     const keyword = search.trim()
     const skip = (page - 1) * limit
 
@@ -1277,6 +1385,9 @@ class ChannelService {
   }
 
   async inviteUserToChannel(channelId: bigint, userId: bigint, invitedById: bigint) {
+    // Người mời / người được mời đã chặn nhau → không mời được.
+    await assertNotBlocked(invitedById, userId)
+
     const channel = await databaseServices.prisma.channel.findFirst({
       where: { id: channelId, deletedAt: null },
       select: { id: true, workspaceId: true }
@@ -1970,13 +2081,17 @@ class ChannelService {
     }
   }
 
-  async getPinnedMessages(channelId: bigint) {
+  async getPinnedMessages(channelId: bigint, userId: bigint) {
+    // "Xóa cuộc trò chuyện" là per-user → không lộ nội dung tin đã ẩn qua danh sách ghim.
+    const clearedUpTo = await this.getClearedUpToMessageId(channelId, userId)
+
     const pins = await databaseServices.prisma.pinnedMessage.findMany({
       where: {
         channelId,
         message: {
           deletedAt: null,
-          messageType: { not: MessageType.CONFIG }
+          messageType: { not: MessageType.CONFIG },
+          ...(clearedUpTo !== null ? { id: { gt: clearedUpTo } } : {})
         }
       },
       orderBy: {

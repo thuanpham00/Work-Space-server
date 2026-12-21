@@ -15,6 +15,7 @@ import {
 import { TokenExpiredError } from 'jsonwebtoken'
 import { enqueueUnread } from '~/queues/unread.aggregator'
 import { incrementUnreadBatch, markChannelActive, resetUnread, setUnreadCount } from '~/services/unread.services'
+import { isBlockedBetween } from '~/services/relation.services'
 
 export const Socket_Room = {
   user: (userId: string) => `user:${userId}`,
@@ -322,6 +323,15 @@ export const handleSendMessage = async (
           content: true,
           messageType: true,
           deletedAt: true,
+          // Đính kèm của tin gốc → client render thumbnail ảnh / tên file trong reply preview.
+          attachments: {
+            select: {
+              id: true,
+              fileName: true,
+              fileUrl: true,
+              mimeType: true
+            }
+          },
           sender: { select: { id: true, fullName: true, username: true } }
         }
       })
@@ -339,6 +349,12 @@ export const handleSendMessage = async (
           content: replyTo.content,
           messageType: replyTo.messageType,
           deletedAt: replyTo.deletedAt?.toISOString() ?? null,
+          attachments: replyTo.attachments.map((attachment) => ({
+            id: attachment.id.toString(),
+            fileName: attachment.fileName,
+            fileUrl: attachment.fileUrl,
+            mimeType: attachment.mimeType
+          })),
           sender: { ...replyTo.sender, id: replyTo.sender.id.toString() }
         }
       : null
@@ -462,4 +478,27 @@ export const isMemberChannel = async (userId: number, channelId: number): Promis
     select: { status: true }
   })
   return member?.status === MemberStatus.ACTIVE
+}
+
+/**
+ * DM bị block thì không gửi được (2 chiều). Group channel của workspace không bị ảnh hưởng
+ * (giống Slack/Discord: block không ẩn tin trong group chung).
+ */
+export const isDmBlocked = async (senderId: number, channelId: number): Promise<boolean> => {
+  const channel = await databaseServices.prisma.channel.findFirst({
+    where: { id: BigInt(channelId), type: ChannelType.DM, deletedAt: null },
+    select: {
+      members: {
+        where: { userId: { not: BigInt(senderId) } },
+        select: { userId: true },
+        take: 1
+      }
+    }
+  })
+
+  // Không phải DM (hoặc không có người nhận) → không áp blocker DM.
+  const receiverId = channel?.members[0]?.userId
+  if (!receiverId) return false
+
+  return isBlockedBetween(BigInt(senderId), receiverId)
 }

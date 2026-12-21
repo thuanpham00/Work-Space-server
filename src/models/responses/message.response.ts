@@ -21,6 +21,13 @@ export interface ReplyMessagePreview {
   content: string | null
   messageType: string
   deletedAt: string | null
+  /** Đính kèm rút gọn để render thumbnail ảnh / tên file trong reply preview. */
+  attachments: {
+    id: string
+    fileName: string
+    fileUrl: string
+    mimeType: string
+  }[]
   sender: {
     id: string
     fullName: string | null

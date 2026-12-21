@@ -142,6 +142,8 @@ model User {
 
   sentFriendRequests     Friend[]                @relation("FriendRequester")
   receivedFriendRequests Friend[]                @relation("FriendAddressee")
+  blocksSent             UserBlock[]            @relation("UserBlocksSent")
+  blocksReceived         UserBlock[]            @relation("UserBlocksReceived")
   pinnedMessages         PinnedMessage[]
   channelNicknames       ChannelMemberNickname[]
   setting                UserSetting?
@@ -181,6 +183,21 @@ model Friend {
   @@unique([requesterId, addresseeId])
   @@index([addresseeId])
   @@map("friends")
+}
+
+// Chặn người dùng: 1 row = 1 chiều chặn (A chặn B).
+// Độc lập với Friend: chặn không sửa trạng thái bạn bè, gỡ chặn chỉ xoá row này.
+model UserBlock {
+  blockerId BigInt   @map("blocker_id")
+  blockedId BigInt   @map("blocked_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  blocker User @relation("UserBlocksSent", fields: [blockerId], references: [id], onDelete: Cascade, map: "user_blocks_blocker_id_fk")
+  blocked User @relation("UserBlocksReceived", fields: [blockedId], references: [id], onDelete: Cascade, map: "user_blocks_blocked_id_fk")
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("user_blocks")
 }
 
 model RefreshToken {
@@ -325,6 +342,11 @@ model ChannelMember {
   status      MemberStatus      @default(ACTIVE) @map("status")
   joinedAt    DateTime          @default(now())   @map("joined_at")
   invitedById BigInt?           @map("invited_by_id")
+
+  /// "Xóa cuộc trò chuyện" (kiểu WhatsApp) theo từng user: ẩn mọi tin có id <= mốc này.
+  /// Row chat và tin nhắn vẫn còn cho người kia - không hard delete.
+  clearedUpToMessageId BigInt?   @map("cleared_up_to_message_id")
+  clearedAt            DateTime? @map("cleared_at")
 
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade, map: "channel_members_channel_id_fkey")
   user      User    @relation(fields: [userId], references: [id], onDelete: Cascade, map: "channel_members_user_id_fkey")

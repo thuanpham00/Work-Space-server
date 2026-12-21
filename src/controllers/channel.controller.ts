@@ -42,6 +42,7 @@ import {
 import { UpdateChannelConfigBody, UpdateChannelNicknameBody } from '~/models/schemas/channel.schema'
 import { CreateInviteLinkBody } from '~/models/schemas/workspace.schema'
 import {
+  emitChannelCleared,
   emitChannelCreated,
   emitChannelDeleted,
   emitChannelLinkUpdated,
@@ -329,10 +330,36 @@ export const getChannelMessagesController = async (req: AuthenticatedRequest, re
   res.json(response)
 }
 
+export const clearConversationController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId } = req.params as ChannelIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+
+  const data = await channelServices.clearConversation(BigInt(channelId), BigInt(userId))
+
+  const clearedUpToMessageId = data.clearedUpToMessageId?.toString() ?? null
+
+  // Đồng bộ các tab / thiết bị khác của CHÍNH người xóa. Người kia không nhận.
+  emitChannelCleared(BigInt(userId), {
+    channelId: channelId.toString(),
+    clearedUpToMessageId
+  })
+
+  const response: ApiResponse<{ clearedUpToMessageId: string | null; clearedAt: string | null }> = {
+    message: 'Đã xóa cuộc trò chuyện',
+    data: {
+      clearedUpToMessageId,
+      clearedAt: data.clearedAt?.toISOString() ?? null
+    }
+  }
+
+  res.json(response)
+}
+
 export const getPinnedMessagesController = async (req: AuthenticatedRequest, res: Response) => {
   const { channelId } = req.params as ChannelIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
 
-  const messages = await channelServices.getPinnedMessages(BigInt(channelId))
+  const messages = await channelServices.getPinnedMessages(BigInt(channelId), BigInt(userId))
 
   const response: ApiResponse<{ messages: Message[] }> = {
     message: 'Lấy danh sách tin nhắn đã ghim thành công',
@@ -528,10 +555,12 @@ export const removeReactionController = async (req: AuthenticatedRequest, res: R
 
 export const getChannelAttachmentsController = async (req: AuthenticatedRequest, res: Response) => {
   const { channelId } = req.params as ChannelIdParams
+  const { user_id: userId } = req.decode_authorization as TokenPayload
   const { page, limit, type } = req.query as QueryAttachment
 
   const { resAttachments, total } = await channelServices.getAttachmentsForChannel(
     BigInt(channelId),
+    BigInt(userId),
     Number(limit),
     Number(page),
     type

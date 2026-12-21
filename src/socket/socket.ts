@@ -7,6 +7,7 @@ import {
   handleRefreshToken,
   handleSendGif,
   handleSendMessage,
+  isDmBlocked,
   isMemberChannel,
   markReadToMessage,
   Socket_Room,
@@ -147,12 +148,17 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
       const isMember = await isMemberChannel(userId, Number(data.channel_id))
       if (!isMember) return
 
+      // DM bị chặn → bỏ qua im lặng, không lộ ai chặn ai.
+      if (await isDmBlocked(userId, Number(data.channel_id))) return
+
       await handleSendMessage(io as Server, { userId, user_id, data })
     })
 
     socket.on('send_gif', async (data) => {
       const isMember = await isMemberChannel(userId, Number(data.channel_id))
       if (!isMember) return
+
+      if (await isDmBlocked(userId, Number(data.channel_id))) return
 
       await handleSendGif(io as Server, { userId, user_id, data })
     })

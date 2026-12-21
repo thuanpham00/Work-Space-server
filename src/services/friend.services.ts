@@ -4,6 +4,7 @@ import { ChannelType, FriendStatus, FriendStatusRequest } from '~/constants/enum
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import databaseServices from '~/services/database.services'
+import { assertNotBlocked } from '~/services/relation.services'
 
 class FriendService {
   async getFriendsStatus(userId: bigint, status: string, search: string) {
@@ -216,8 +217,17 @@ class FriendService {
     })
 
     const lastMessageMap = new Map<string, (typeof messages)[0]>()
+    // "Xóa cuộc trò chuyện" là per-user: preview không được hiện tin đã bị chính user này ẩn.
+    const clearedByChannel = new Map<string, bigint>()
+    for (const member of channelList) {
+      if (member.clearedUpToMessageId !== null) {
+        clearedByChannel.set(member.channelId.toString(), member.clearedUpToMessageId)
+      }
+    }
     for (const message of messages) {
       const key = message.channelId.toString()
+      const clearedUpTo = clearedByChannel.get(key)
+      if (clearedUpTo !== undefined && message.id <= clearedUpTo) continue
       if (!lastMessageMap.has(key)) {
         lastMessageMap.set(key, message)
       }
@@ -274,6 +284,9 @@ class FriendService {
   }
 
   async addFriend(userId: bigint, friendId: bigint) {
+    // Bị chặn theo chiều nào cũng không gửi được lời mời (thông báo trung tính).
+    await assertNotBlocked(userId, friendId)
+
     const existing = await databaseServices.prisma.friend.findFirst({
       where: {
         requesterId: userId,
@@ -303,6 +316,8 @@ class FriendService {
   }
 
   async acceptFriend(userId: bigint, friendId: bigint) {
+    await assertNotBlocked(userId, friendId)
+
     const friendRequest = await databaseServices.prisma.friend.findFirst({
       where: {
         requesterId: friendId,

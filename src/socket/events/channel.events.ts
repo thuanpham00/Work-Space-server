@@ -114,6 +114,17 @@ export interface ChannelPinUpdatedPayload {
 }
 
 /**
+ * Payload của `channel_cleared`.
+ *
+ * Server emit cho CHÍNH user vừa xóa cuộc trò chuyện (mọi tab / thiết bị của họ),
+ * KHÔNG emit cho người kia - lịch sử của người kia không đổi.
+ */
+export interface ChannelClearedPayload {
+  channelId: string
+  clearedUpToMessageId: string | null
+}
+
+/**
  * Payload của `message_reaction_updated`.
  *
  * `reactions` là trạng thái ĐẦY ĐỦ của tin nhắn sau khi đổi (không phải delta)
@@ -1117,6 +1128,21 @@ export const notifyChannelMemberRoleUpdated = async (params: {
  * - Emit `channel_member_removed` cho các member còn lại (tái dùng
  *   `emitChannelMembersUpdated` ở controller).
  */
+/**
+ * Bắn socket `channel_cleared` tới CHÍNH user vừa "xóa cuộc trò chuyện" (room `user:{id}`).
+ *
+ * Chỉ đồng bộ các tab / thiết bị khác của người xóa:
+ * - Người kia (B) không nhận event vì lịch sử của B không đổi.
+ * - Dùng room `user:{id}` thay vì room channel vì tab khác của A có thể đang
+ *   ở sidebar, không mở channel.
+ *
+ * Payload: `{ channelId, clearedUpToMessageId }` → client invalidate list tin
+ * nhắn + sidebar, và chặn handler khác làm hiện lại tin đã ẩn.
+ */
+export const emitChannelCleared = (userId: bigint, payload: ChannelClearedPayload): void => {
+  emitToUser(userId, 'channel_cleared', payload)
+}
+
 export const notifyChannelMemberKicked = async (params: {
   channelId: bigint
   targetUserId: bigint

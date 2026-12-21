@@ -64,7 +64,16 @@ function paginate(skip: number, limit: number, totals: { users: number; channels
 }
 
 function buildUserWhere(meId: bigint, searchTerm: string): Prisma.UserWhereInput {
-  const where: Prisma.UserWhereInput = { id: { not: meId } }
+  // Ẩn người đã chặn theo cả 2 chiều khỏi kết quả tìm kiếm.
+  const where: Prisma.UserWhereInput = {
+    id: { not: meId },
+    NOT: {
+      OR: [
+        { blocksSent: { some: { blockedId: meId } } }, // họ chặn mình
+        { blocksReceived: { some: { blockerId: meId } } } // mình chặn họ
+      ]
+    }
+  }
   if (searchTerm) {
     where.OR = [
       { username: { contains: searchTerm, mode: 'insensitive' } },

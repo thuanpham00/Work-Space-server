@@ -4,6 +4,7 @@ import {
   addReactionController,
   approveJoinRequestController,
   cancelJoinRequestController,
+  clearConversationController,
   closeChannelController,
   createChannelController,
   createInviteLinkController,
@@ -91,6 +92,15 @@ router.get(
   validateQuery(queryBase),
   checkChannelExistAndUserIsMember,
   asyncHandler(getChannelMessagesController)
+)
+
+// "Xóa cuộc trò chuyện" phía mình (kiểu WhatsApp): chỉ ẩn với user gọi API, DM channel.
+router.delete(
+  '/:channelId/messages',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  checkChannelExistAndUserIsMember,
+  asyncHandler(clearConversationController)
 )
 
 // lấy thông tin channel + trạng thái ChannelMember của user hiện tại (chỉ yêu cầu đăng nhập)
