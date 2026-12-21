@@ -4,7 +4,6 @@ import httpStatus from '~/constants/httpStatus'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { AddFriendBody } from '~/models/schemas/user.schemas'
-import { QuerySearch } from '~/models/schemas/query.schema'
 import { blockUser, getBlockedUsers, getUserRelation, unblockUser, UserRelation } from '~/services/relation.services'
 import { emitToBlockFriend, emitToUnblockFriend } from '~/socket/events/block.event'
 
@@ -45,12 +44,11 @@ export const unblockUserController = async (req: AuthenticatedRequest, res: Resp
   res.json(response)
 }
 
-/** GET /friends/blocked?search= */
+/** GET /friends/blocked */
 export const getBlockedUsersController = async (req: AuthenticatedRequest, res: Response) => {
   const { user_id } = req.decode_authorization as TokenPayload
-  const { search } = req.query as Partial<QuerySearch>
 
-  const blocks = await getBlockedUsers(BigInt(user_id), search ?? '')
+  const blocks = await getBlockedUsers(BigInt(user_id))
 
   const blocked = blocks.map((block) => ({
     ...block.blocked,

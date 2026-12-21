@@ -385,6 +385,8 @@ class FriendService {
   }
 
   async rejectFriend(userId: bigint, friendId: bigint) {
+    await assertNotBlocked(userId, friendId)
+
     const friendRequest = await databaseServices.prisma.friend.findFirst({
       where: {
         requesterId: friendId,

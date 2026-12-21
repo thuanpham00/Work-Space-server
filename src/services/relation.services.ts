@@ -124,22 +124,9 @@ export const unblockUser = async (blockerId: bigint, blockedId: bigint): Promise
 }
 
 /** Danh sách đã chặn (phục vụ trang settings). */
-export const getBlockedUsers = async (blockerId: bigint, search: string) => {
-  const keyword = search.trim()
-
+export const getBlockedUsers = async (blockerId: bigint) => {
   return databaseServices.prisma.userBlock.findMany({
-    where: {
-      blockerId,
-      ...(keyword && {
-        blocked: {
-          OR: [
-            { username: { contains: keyword, mode: 'insensitive' as const } },
-            { displayName: { contains: keyword, mode: 'insensitive' as const } },
-            { fullName: { contains: keyword, mode: 'insensitive' as const } }
-          ]
-        }
-      })
-    },
+    where: { blockerId },
     orderBy: { createdAt: 'desc' },
     include: {
       blocked: {
