@@ -197,7 +197,6 @@ class FriendService {
     // A (sender, NONE) thấy channelDM ngay khi có tin; B (receiver, PENDING)
     // thấy tin nhắn chờ để Chấp nhận / Từ chối / Chặn; chỉ ẩn DECLINED.
     // Không yêu cầu Friend = ACCEPTED (quan hệ bạn bè do tab "Tất cả" quản lý).
-    // Ẩn DM của các cặp đã chặn (2 chiều) trên cả sidebar lẫn preview/unread.
     const channelList = await databaseServices.prisma.channelMember.findMany({
       where: {
         userId: userId,
@@ -221,18 +220,9 @@ class FriendService {
               }
             }
           }),
-          // Ẩn DM của cặp đã chặn (2 chiều) trên cả sidebar lẫn preview/unread.
           members: {
             some: {
-              userId: { not: userId },
-              user: {
-                NOT: {
-                  OR: [
-                    { blocksSent: { some: { blockedId: userId } } },
-                    { blocksReceived: { some: { blockerId: userId } } }
-                  ]
-                }
-              }
+              userId: { not: userId }
             }
           }
         }
