@@ -17,7 +17,8 @@ import { Message, ReactionGroup } from '~/models/responses/message.response'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { CreateChannelBody, UpdateChannelBody } from '~/models/schemas/channel.schema'
 import { QueryAttachment, QueryBase, QuerySearch } from '~/models/schemas/query.schema'
-import channelServices from '~/services/channel.services'
+import channelServices, { findExistingDMWithMessage, getForwardTargets } from '~/services/channel.services'
+import { dmRequestService } from '~/services/dmRequest.services'
 import fs from 'fs'
 import r2Services from '~/services/r2.services'
 import { Socket_Room } from '~/socket/utils'
@@ -993,5 +994,123 @@ export const closeChannelController = async (req: AuthenticatedRequest, res: Res
     data: result
   }
 
+  res.json(response)
+}
+
+/** GET /channels/forward-targets */
+export const getForwardTargetsController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const data = await getForwardTargets(BigInt(user_id))
+
+  const response: ApiResponse<typeof data> = {
+    message: 'Lấy danh sách đích chuyển tiếp thành công',
+    data
+  }
+
+  res.json(response)
+}
+
+/** POST /channels/dm body { userId } */
+export const getOrCreateDMController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const { userId } = req.body as { userId?: string }
+
+  if (!userId) {
+    throw new ErrorWithStatus({
+      message: 'Thiếu thông tin userId',
+      status: httpStatus.BAD_REQUESTED
+    })
+  }
+
+  const channelId = await findExistingDMWithMessage(BigInt(user_id), BigInt(userId))
+
+  const response: ApiResponse<{ channelId: string | null }> = {
+    message: 'Lấy kênh trò chuyện thành công',
+    data: { channelId: channelId ? channelId.toString() : null }
+  }
+
+  res.json(response)
+}
+
+/** GET /channels/requests — danh sách tin nhắn chờ của mình */
+export const getDMRequestsController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const { page, limit, search } = req.query as { page?: string; limit?: string; search?: string }
+  const data = await dmRequestService.getDMRequests(BigInt(user_id), {
+    page: page ? Number(page) : undefined,
+    limit: limit ? Number(limit) : undefined,
+    search
+  })
+
+  const response: ApiResponse<typeof data> = {
+    message: 'Lấy danh sách tin nhắn chờ thành công',
+    data
+  }
+  res.json(response)
+}
+
+/** GET /channels/requests/count — badge số tin nhắn chờ */
+export const getDMRequestCountController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const data = await dmRequestService.getDMRequestCount(BigInt(user_id))
+
+  const response: ApiResponse<typeof data> = {
+    message: 'Lấy số tin nhắn chờ thành công',
+    data
+  }
+  res.json(response)
+}
+
+/** GET /channels/:channelId/request — chi tiết 1 request */
+export const getDMRequestDetailController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const { channelId } = req.params as { channelId: string }
+  const data = await dmRequestService.getDMRequestDetail(BigInt(user_id), BigInt(channelId))
+
+  const response: ApiResponse<typeof data> = {
+    message: 'Lấy chi tiết tin nhắn chờ thành công',
+    data
+  }
+  res.json(response)
+}
+
+/** POST /channels/:channelId/request/accept — chấp nhận (PENDING -> ACCEPTED), KHÔNG tự kết bạn */
+export const acceptDMRequestController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const { channelId } = req.params as { channelId: string }
+  const actorId = BigInt(user_id)
+  const data = await dmRequestService.acceptDMRequest(actorId, BigInt(channelId))
+  const senderId = await dmRequestService.getDMRequestSenderId(actorId, BigInt(channelId))
+  const count = (await dmRequestService.getDMRequestCount(actorId)).count
+  const payload = { ...data, count }
+
+  // Đồng bộ mọi tab của người xử lý + báo phía người gửi
+  emitToUser(actorId, 'dm_request_resolved', payload)
+  if (senderId) emitToUser(senderId, 'dm_request_resolved', payload)
+
+  const response: ApiResponse<typeof data> = {
+    message: 'Chấp nhận tin nhắn chờ thành công',
+    data
+  }
+  res.json(response)
+}
+
+/** POST /channels/:channelId/request/decline — từ chối (PENDING -> DECLINED) */
+export const declineDMRequestController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const { channelId } = req.params as { channelId: string }
+  const actorId = BigInt(user_id)
+  const data = await dmRequestService.declineDMRequest(actorId, BigInt(channelId))
+  const senderId = await dmRequestService.getDMRequestSenderId(actorId, BigInt(channelId))
+  const count = (await dmRequestService.getDMRequestCount(actorId)).count
+  const payload = { ...data, count }
+
+  emitToUser(actorId, 'dm_request_resolved', payload)
+  if (senderId) emitToUser(senderId, 'dm_request_resolved', payload)
+
+  const response: ApiResponse<typeof data> = {
+    message: 'Từ chối tin nhắn chờ thành công',
+    data
+  }
   res.json(response)
 }

@@ -3,6 +3,8 @@ import { Server as ServerHttp } from 'http'
 import { checkAccessToken, verifyAccessToken } from '~/utils/utils'
 import { TokenPayload } from '~/models/responses/user.responses'
 import databaseServices from '~/services/database.services'
+import { getOrCreateDM } from '~/services/channel.services'
+import { assertNotBlocked } from '~/services/relation.services'
 import {
   handleRefreshToken,
   handleSendGif,
@@ -144,14 +146,35 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
       socket.leave(Socket_Room.channel(channelId))
     })
 
-    socket.on('send_message', async (data) => {
+    socket.on('send_message', async (data, ack?: (res: unknown) => void) => {
+      // Tin đầu tiên tới user chưa có DM: CHỈ tại đây mới tạo Channel + 2 ChannelMember,
+      // set PENDING phía nhận (ensureDMRequestOnSend trong handleSendMessage), rồi gửi tin.
+      if (!data?.channel_id && data?.target_user_id) {
+        try {
+          const senderId = BigInt(userId)
+          const targetId = BigInt(data.target_user_id)
+          await assertNotBlocked(senderId, targetId)
+          const channelId = await getOrCreateDM(senderId, targetId)
+          await socket.join(Socket_Room.channel(channelId.toString()))
+          const res = await handleSendMessage(io as Server, {
+            userId,
+            user_id,
+            data: { ...data, channel_id: channelId.toString() }
+          })
+          return ack?.({ ok: true, message: res, channelId: channelId.toString() })
+        } catch {
+          return ack?.({ ok: false })
+        }
+      }
+
       const isMember = await isMemberChannel(userId, Number(data.channel_id))
-      if (!isMember) return
+      if (!isMember) return ack?.({ ok: false })
 
       // DM bị chặn → bỏ qua im lặng, không lộ ai chặn ai.
-      if (await isDmBlocked(userId, Number(data.channel_id))) return
+      if (await isDmBlocked(userId, Number(data.channel_id))) return ack?.({ ok: false })
 
-      await handleSendMessage(io as Server, { userId, user_id, data })
+      const res = await handleSendMessage(io as Server, { userId, user_id, data })
+      ack?.({ ok: true, message: res, channelId: String(data.channel_id) })
     })
 
     socket.on('send_gif', async (data) => {

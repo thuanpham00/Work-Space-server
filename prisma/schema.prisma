@@ -73,6 +73,17 @@ enum MemberStatus {
   @@map("member_status")
 }
 
+/// Trạng thái request DM riêng cho từng phía (người gửi luôn NONE, người nhận PENDING/ACCEPTED/DECLINED).
+/// Với channel group/workspace: luôn NONE mặc định, không dùng.
+enum DMRequestStatus {
+  NONE     @map("none")
+  PENDING  @map("pending")
+  ACCEPTED @map("accepted")
+  DECLINED @map("declined")
+
+  @@map("dm_request_status")
+}
+
 enum Gender {
   MALE   @map("male")
   FEMALE @map("female")
@@ -343,10 +354,10 @@ model ChannelMember {
   joinedAt    DateTime          @default(now())   @map("joined_at")
   invitedById BigInt?           @map("invited_by_id")
 
-  /// "Xóa cuộc trò chuyện" (kiểu WhatsApp) theo từng user: ẩn mọi tin có id <= mốc này.
-  /// Row chat và tin nhắn vẫn còn cho người kia - không hard delete.
   clearedUpToMessageId BigInt?   @map("cleared_up_to_message_id")
   clearedAt            DateTime? @map("cleared_at")
+
+  dmRequestStatus      DMRequestStatus @default(NONE) @map("dm_request_status")
 
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade, map: "channel_members_channel_id_fkey")
   user      User    @relation(fields: [userId], references: [id], onDelete: Cascade, map: "channel_members_user_id_fkey")
@@ -355,6 +366,7 @@ model ChannelMember {
   @@id([channelId, userId])
   @@index([userId])
   @@index([channelId, status])
+  @@index([userId, dmRequestStatus])
   @@index([invitedById])
   @@map("channel_members")
 }

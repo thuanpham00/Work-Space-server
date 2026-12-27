@@ -202,11 +202,19 @@ export const getUserStatusController = async (req: Request, res: Response) => {
 
   const { user, channel } = await userService.getInfoUserStatus(BigInt(addressId), BigInt(requestId))
 
-  if (!user || !channel) {
+  if (!user) {
     throw new ErrorWithStatus({
-      message: 'User hoặc channel không tồn tại',
+      message: 'User không tồn tại',
       status: httpStatus.NOTFOUND
     })
+  }
+
+  if (!channel) {
+    const blockedResponse: ApiResponse<{ user: User; channel: null }> = {
+      message: 'Lấy thông tin user thành công',
+      data: { user: user as unknown as User, channel: null }
+    }
+    return res.json(blockedResponse)
   }
 
   const response: ApiResponse<{ user: User; channel: { id: string; name: string } }> = {

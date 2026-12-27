@@ -4,7 +4,14 @@ import httpStatus from '~/constants/httpStatus'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { AddFriendBody } from '~/models/schemas/user.schemas'
-import { blockUser, getBlockedUsers, getUserRelation, unblockUser, UserRelation } from '~/services/relation.services'
+import {
+  blockUser,
+  getBlockedUsers,
+  getMutualData,
+  getUserRelation,
+  unblockUser,
+  UserRelation
+} from '~/services/relation.services'
 import { emitToBlockFriend, emitToUnblockFriend } from '~/socket/events/block.event'
 
 /** POST /friends/block body { friendId } */
@@ -84,6 +91,38 @@ export const getUserRelationController = async (req: AuthenticatedRequest, res: 
   const response: ApiResponse<{ relation: UserRelation }> = {
     message: 'Lấy quan hệ với người dùng thành công',
     data: { relation }
+  }
+
+  res.json(response)
+}
+
+/** GET /users/:userId/mutual */
+export const getUserMutualController = async (req: AuthenticatedRequest, res: Response) => {
+  const { user_id } = req.decode_authorization as TokenPayload
+  const { userId } = req.params as { userId: string }
+
+  if (!userId || !user_id) {
+    throw new ErrorWithStatus({
+      message: 'Thiếu thông tin userId',
+      status: httpStatus.BAD_REQUESTED
+    })
+  }
+
+  const viewerId = BigInt(user_id)
+  const targetId = BigInt(userId)
+
+  if (viewerId === targetId) {
+    throw new ErrorWithStatus({
+      message: 'Không thể lấy danh sách chung với chính mình',
+      status: httpStatus.BAD_REQUESTED
+    })
+  }
+
+  const mutual = await getMutualData(viewerId, targetId)
+
+  const response: ApiResponse<typeof mutual> = {
+    message: 'Lấy danh sách chung thành công',
+    data: mutual
   }
 
   res.json(response)

@@ -23,6 +23,7 @@ import { UpdateUserBody } from '~/models/schemas/user.schemas'
 import workspaceServices from '~/services/workspace.services'
 import { ChannelType } from '~/models/responses/channel.response'
 import { PrivacySettings } from '~/models/responses/user.responses'
+import { getUserRelation, UserRelation } from '~/services/relation.services'
 
 class UserService {
   private signAccessToken({ user_id }: { user_id: string }) {
@@ -297,6 +298,16 @@ class UserService {
   }
 
   async getInfoUserStatus(idAddress: bigint, idRequester: bigint) {
+    // Bị chặn → không trả profile: chỉ id + quan hệ để client render empty state.
+    // Ngược lại (mình chặn họ) vẫn trả đủ để UI hiện "Bỏ chặn"; không lộ ai chặn ai.
+    const relation = await getUserRelation(idRequester, idAddress)
+    if (relation === UserRelation.BLOCKED_ME) {
+      return {
+        user: { id: idAddress.toString(), relation },
+        channel: null
+      }
+    }
+
     const [user, friendship, channelInfo] = await Promise.all([
       databaseServices.prisma.user.findUnique({
         where: { id: idAddress },

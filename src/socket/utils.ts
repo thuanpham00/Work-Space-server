@@ -1,5 +1,5 @@
 import { Server, Socket } from 'socket.io'
-import { ChannelType, MemberStatus, MessageType } from '~/constants/enum'
+import { ChannelType, DMRequestStatus, MemberStatus, MessageType } from '~/constants/enum'
 import { Media } from '~/models/responses/media.response'
 import databaseServices from '~/services/database.services'
 import userServices from '~/services/user.services'
@@ -14,7 +14,14 @@ import {
 } from '~/services/redis.services'
 import { TokenExpiredError } from 'jsonwebtoken'
 import { enqueueUnread } from '~/queues/unread.aggregator'
-import { incrementUnreadBatch, markChannelActive, resetUnread, setUnreadCount } from '~/services/unread.services'
+import {
+  incrementDMRequestUnread,
+  incrementUnreadBatch,
+  markChannelActive,
+  resetUnread,
+  setUnreadCount
+} from '~/services/unread.services'
+import { ensureDMRequestOnSend } from '../services/dmRequest.services'
 import { isBlockedBetween } from '~/services/relation.services'
 
 export const Socket_Room = {
@@ -214,9 +221,10 @@ export const handleRefreshToken = async (refresh_token: string, socket: Socket):
 const incrementUnreadForChannel = async (
   channelId: number,
   senderId: number,
-  messageType: MessageType
+  messageType: MessageType,
+  skipRecipients = false
 ): Promise<void> => {
-  if (messageType === MessageType.CONFIG) return
+  if (messageType === MessageType.CONFIG || skipRecipients) return
 
   // Member list lấy từ cache Redis (TTL 5 phút) → 0 query DB trên đường nóng.
   const members = await getChannelMemberIds(channelId.toString())
@@ -259,7 +267,7 @@ export const handleSendMessage = async (
 ) => {
   const { userId, user_id, data } = params
   const channelId = Number(data.channel_id)
-  const isFiles = data.files.length > 0
+  const isFiles = Array.isArray(data.files) && data.files.length > 0
 
   // Validate tin gốc: phải tồn tại, cùng channel, chưa thu hồi và không phải tin hệ thống.
   // Không hợp lệ → gửi như tin thường thay vì chặn tin mới.
@@ -363,7 +371,28 @@ export const handleSendMessage = async (
   // Cache latest message đã cũ (vừa có message mới) → xoá để lần đọc sau
   await invalidateChannelLatestMessage(channelId)
 
-  await incrementUnreadForChannel(channelId, userId, data.message_type)
+  // Tin nhắn chờ: nếu DM này là request từ người lạ, set PENDING cho receiver
+  // và KHÔNG tăng unread sidebar chính của receiver.
+  let receiverHasPendingRequest = false
+  const channelType = await getChannelType(channelId.toString())
+  if (channelType === ChannelType.DM) {
+    const otherMember = await databaseServices.prisma.channelMember.findFirst({
+      where: { channelId: BigInt(channelId), userId: { not: BigInt(user_id) } },
+      select: { userId: true, dmRequestStatus: true }
+    })
+    if (otherMember) {
+      const { isNewRequest } = (await ensureDMRequestOnSend(BigInt(user_id), otherMember.userId)) ?? {}
+      receiverHasPendingRequest =
+        isNewRequest === true ||
+        otherMember.dmRequestStatus === DMRequestStatus.PENDING ||
+        otherMember.dmRequestStatus === DMRequestStatus.DECLINED
+      if (receiverHasPendingRequest && otherMember.dmRequestStatus !== DMRequestStatus.DECLINED) {
+        await incrementDMRequestUnread(String(otherMember.userId))
+      }
+    }
+  }
+
+  await incrementUnreadForChannel(channelId, userId, data.message_type, receiverHasPendingRequest)
 
   // Người gửi chắc chắn đang đọc channel này → chốt mốc đọc + reset count + báo tab khác.
   await upsertSenderReadState(userId, channelId, Number(res.id))
@@ -376,8 +405,7 @@ export const handleSendMessage = async (
   io.to(Socket_Room.channel(channelId.toString())).emit('receive_message', response)
 
   const workspaceId = await getChannelWorkspaceId(channelId.toString())
-  const channelType = await getChannelType(channelId.toString())
-  if (channelType === null) return
+  if (channelType === null) return response
 
   await emitReceiveMessageGlobal(io, channelId, channelType, response)
 
@@ -389,6 +417,8 @@ export const handleSendMessage = async (
     createdAt: new Date().toISOString(),
     type: channelType
   }).catch((err) => console.error('[enqueueUnread]', err))
+
+  return response
 }
 
 // xử lý gửi gif

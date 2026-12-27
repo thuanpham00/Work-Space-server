@@ -1,39 +1,43 @@
 import { emitToUser } from '~/socket/events/utils.events'
 
 /**
- * Payload của `friend_blocked` / `friend_unblocked`.
+ * Payload của `friend_blocked` / `friend_unblocked` - CHUẨN HOÁ THEO NGƯỜI NHẬN.
  *
- * Gửi cho CẢ 2 user (room `user:{id}`):
- * - `blockerId`: người bấm chặn / bỏ chặn.
- * - `blockedId`: người còn lại.
+ * - Người bấm chặn/bỏ chặn (actor): nhận `{ partnerId, actor: true, action }` để
+ *   UI chuyển nút "Chặn" ↔ "Bỏ chặn".
+ * - Người còn lại: nhận `{ action }` tối giản, KHÔNG có id ai chặn ai. Họ chỉ cần
+ *   biết "quan hệ vừa đổi" để refetch `relation` / `channelDetail` / `infoUser`.
  *
- * Client tự suy ra UI (banner, nút Bỏ chặn, disable composer) bằng cách refetch
- * `relation` / `channelDetail` - payload không nói ai chặn ai cho phía bị chặn.
+ * UI vẫn đồng bộ ở cả 2 phía, nhưng phía bị chặn không đọc được ai chặn mình
+ * từ payload socket.
  */
 export interface FriendBlockPayload {
-  blockerId: string
-  blockedId: string
+  /** Đối tác của hành động (chỉ gửi cho actor) */
+  partnerId?: string
+  /** true nếu người nhận event là người bấm chặn/bỏ chặn */
+  actor: boolean
   action: 'blocked' | 'unblocked'
+}
+
+const emitBlockChange = (
+  event: 'friend_blocked' | 'friend_unblocked',
+  blockerId: bigint,
+  blockedId: bigint,
+  action: FriendBlockPayload['action']
+): void => {
+  const forActor: FriendBlockPayload = { partnerId: blockedId.toString(), actor: true, action }
+  const forPartner: FriendBlockPayload = { actor: false, action }
+
+  emitToUser(blockerId, event, forActor)
+  emitToUser(blockedId, event, forPartner)
 }
 
 /** A chặn B → đồng bộ UI cho cả A (tab khác) và B (đang mở DM). */
 export const emitToBlockFriend = (blockerId: bigint, blockedId: bigint): void => {
-  const payload: FriendBlockPayload = {
-    blockerId: blockerId.toString(),
-    blockedId: blockedId.toString(),
-    action: 'blocked'
-  }
-  emitToUser(blockerId, 'friend_blocked', payload)
-  emitToUser(blockedId, 'friend_blocked', payload)
+  emitBlockChange('friend_blocked', blockerId, blockedId, 'blocked')
 }
 
 /** A bỏ chặn B → mở lại composer ở cả 2 phía. */
 export const emitToUnblockFriend = (blockerId: bigint, blockedId: bigint): void => {
-  const payload: FriendBlockPayload = {
-    blockerId: blockerId.toString(),
-    blockedId: blockedId.toString(),
-    action: 'unblocked'
-  }
-  emitToUser(blockerId, 'friend_unblocked', payload)
-  emitToUser(blockedId, 'friend_unblocked', payload)
+  emitBlockChange('friend_unblocked', blockerId, blockedId, 'unblocked')
 }

@@ -1,7 +1,12 @@
 import { Router } from 'express'
 import {
   acceptInviteController,
+  acceptDMRequestController,
   addReactionController,
+  declineDMRequestController,
+  getDMRequestCountController,
+  getDMRequestDetailController,
+  getDMRequestsController,
   approveJoinRequestController,
   cancelJoinRequestController,
   clearConversationController,
@@ -16,6 +21,8 @@ import {
   getChannelRequestsController,
   getChannelStatusController,
   getFriendsToInviteController,
+  getForwardTargetsController,
+  getOrCreateDMController,
   getPinnedMessagesController,
   getUnreadChannelController,
   inviteUserToChannelController,
@@ -67,6 +74,7 @@ import {
   channelOwnerValidator,
   checkChannelExistAndUserIsMember,
   checkChannelExistOnly,
+  checkChannelUploadAccess,
   publicChannelOnlyValidator,
   requireChannelAdmin
 } from '~/middlewares/channel.middlewares'
@@ -74,6 +82,36 @@ const router = Router()
 
 // lấy trạng thái unread của bạn bè đối với userId
 router.get('/unread', accessTokenValidator, asyncHandler(getUnreadChannelController))
+
+// danh sách đích chuyển tiếp tin nhắn (bạn bè + channel đã join) - đặt trước /:channelId
+router.get('/forward-targets', accessTokenValidator, asyncHandler(getForwardTargetsController))
+
+// lấy / tạo DM channel với 1 người dùng (idempotent, dùng cho chuyển tiếp)
+router.post('/dm', accessTokenValidator, asyncHandler(getOrCreateDMController))
+
+// Tin nhắn chờ (đặt trước /:channelId)
+router.get('/requests/count', accessTokenValidator, asyncHandler(getDMRequestCountController))
+
+router.get('/requests', accessTokenValidator, asyncHandler(getDMRequestsController))
+
+router.get(
+  '/:channelId/request',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  asyncHandler(getDMRequestDetailController)
+)
+router.post(
+  '/:channelId/request/accept',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  asyncHandler(acceptDMRequestController)
+)
+router.post(
+  '/:channelId/request/decline',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  asyncHandler(declineDMRequestController)
+)
 
 // lấy chi tiết channel dựa trên channelId
 router.get(
@@ -252,6 +290,7 @@ router.post(
   '/:id/upload',
   accessTokenValidator,
   validateParams(channelUploadIdSchema),
+  checkChannelUploadAccess,
   uploadMessageMiddleware(),
   asyncHandler(uploadFileMessageController)
 )

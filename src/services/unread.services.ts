@@ -305,3 +305,27 @@ export const cleanupActiveChannels = async (): Promise<number> => {
   const cutoff = Date.now() - ACTIVE_MAX_AGE_MS
   return redis.zremrangebyscore(activeKey, '-inf', cutoff)
 }
+
+// ============ DM REQUEST UNREAD (tách khỏi unread chat chính) ============
+// Key: unread:request:{userId} -> số tin chưa đọc trong các DM đang chờ của user đó.
+const unreadRequestKey = (userId: string | number) => `unread:request:${userId}`
+
+/** Tăng unread request khi có tin mới tới DM mà receiver đang PENDING. */
+export const incrementDMRequestUnread = async (userId: string | number, amount = 1): Promise<void> => {
+  const pipeline = redis.pipeline()
+  pipeline.hincrby(unreadRequestKey(userId), 'count', amount)
+  pipeline.expire(unreadRequestKey(userId), UNREAD_TTL)
+  await pipeline.exec()
+}
+
+/** Đọc số tin chưa đọc trong request (dùng để trả về count / reset khi xử lý). */
+export const getDMRequestUnread = async (userId: string | number): Promise<number> => {
+  const raw = await redis.hget(unreadRequestKey(userId), 'count')
+  return raw === null ? 0 : Number(raw)
+}
+
+/** Reset unread request về 0 khi accept / decline / block. */
+export const resetDMRequestUnread = async (userId: string | number): Promise<void> => {
+  await redis.hset(unreadRequestKey(userId), 'count', 0)
+  await redis.expire(unreadRequestKey(userId), UNREAD_TTL)
+}

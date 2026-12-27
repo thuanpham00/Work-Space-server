@@ -23,6 +23,13 @@ export enum MemberStatus {
   CANCELED = 'CANCELED'
 }
 
+export enum DMRequestStatus {
+  NONE = 'NONE',
+  PENDING = 'PENDING',
+  ACCEPTED = 'ACCEPTED',
+  DECLINED = 'DECLINED'
+}
+
 export enum ChannelMemberRole {
   ADMIN = 'ADMIN',
   MEMBER = 'MEMBER',

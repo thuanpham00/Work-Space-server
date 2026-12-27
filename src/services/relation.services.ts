@@ -1,4 +1,4 @@
-import { FriendStatus } from '~/constants/enum'
+import { FriendStatus, MemberStatus } from '~/constants/enum'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import databaseServices from '~/services/database.services'
@@ -140,4 +140,116 @@ export const getBlockedUsers = async (blockerId: bigint) => {
       }
     }
   })
+}
+
+/** Item bạn chung / workspace chung trả về từ GET /users/:userId/mutual. */
+export interface MutualUserItem {
+  id: string
+  username: string | null
+  displayName: string | null
+  fullName: string | null
+  avatar: string | null
+}
+
+export interface MutualWorkspaceItem {
+  id: string
+  name: string | null
+  avatar: string | null
+}
+
+export interface MutualData {
+  friends: MutualUserItem[]
+  workspaces: MutualWorkspaceItem[]
+  totalFriends: number
+  totalWorkspaces: number
+}
+
+/**
+ * Tính bạn chung + workspace chung giữa viewer và target bằng 1 query set.
+ * - Bạn chung: cả 2 đều ACCEPTED friend với nhau; loại mọi cặp có block 2 chiều
+ *   liên quan đến người bạn chung (viewer↔C, target↔C), khớp với `notBlockedWithUser`
+ *   ở `friend.services.ts`.
+ * - Workspace chung: cả 2 đều ACTIVE trong cùng workspace chưa bị đóng (deletedAt: null).
+ * - Bị target chặn → trả rỗng để không lộ danh sách của người đã chặn mình.
+ */
+export const getMutualData = async (viewerId: bigint, targetId: bigint): Promise<MutualData> => {
+  const empty: MutualData = { friends: [], workspaces: [], totalFriends: 0, totalWorkspaces: 0 }
+  if ((await getUserRelation(viewerId, targetId)) === UserRelation.BLOCKED_ME) return empty
+
+  const [viewerFriends, targetFriends, viewerWorkspaces, blocksByViewer, blocksByTarget] = await Promise.all([
+    databaseServices.prisma.friend.findMany({
+      where: {
+        status: FriendStatus.ACCEPTED,
+        OR: [{ requesterId: viewerId }, { addresseeId: viewerId }]
+      },
+      select: { requesterId: true, addresseeId: true }
+    }),
+    databaseServices.prisma.friend.findMany({
+      where: {
+        status: FriendStatus.ACCEPTED,
+        OR: [{ requesterId: targetId }, { addresseeId: targetId }]
+      },
+      select: { requesterId: true, addresseeId: true }
+    }),
+    databaseServices.prisma.workspaceMember.findMany({
+      where: { userId: viewerId, status: MemberStatus.ACTIVE, workspace: { deletedAt: null } },
+      select: { workspaceId: true }
+    }),
+    databaseServices.prisma.userBlock.findMany({
+      where: { blockerId: viewerId },
+      select: { blockedId: true }
+    }),
+    databaseServices.prisma.userBlock.findMany({
+      where: { blockerId: targetId },
+      select: { blockedId: true }
+    })
+  ])
+
+  const friendIdOf = (row: { requesterId: bigint; addresseeId: bigint }, selfId: bigint) =>
+    row.requesterId === selfId ? row.addresseeId : row.requesterId
+
+  const viewerFriendIds = new Set(viewerFriends.map((row) => friendIdOf(row, viewerId).toString()))
+  const targetFriendIds = new Set(targetFriends.map((row) => friendIdOf(row, targetId).toString()))
+  // Cặp block giữa viewer↔C hoặc target↔C đều làm C không còn là "bạn chung" hợp lệ.
+  const excludedFriendIds = new Set([
+    ...blocksByViewer.map((row) => row.blockedId.toString()),
+    ...blocksByTarget.map((row) => row.blockedId.toString())
+  ])
+  const targetIdStr = targetId.toString()
+
+  const mutualFriendIds = [...viewerFriendIds].filter(
+    (id) => id !== targetIdStr && targetFriendIds.has(id) && !excludedFriendIds.has(id)
+  )
+
+  const viewerWorkspaceIds = viewerWorkspaces.map((row) => row.workspaceId)
+
+  const [friends, workspaces] = await Promise.all([
+    mutualFriendIds.length
+      ? databaseServices.prisma.user.findMany({
+          where: { id: { in: mutualFriendIds.map(BigInt) } },
+          select: { id: true, username: true, displayName: true, fullName: true, avatar: true },
+          orderBy: { fullName: 'asc' }
+        })
+      : Promise.resolve([]),
+    viewerWorkspaceIds.length
+      ? databaseServices.prisma.workspace.findMany({
+          where: {
+            id: { in: viewerWorkspaceIds },
+            deletedAt: null,
+            members: {
+              some: { userId: targetId, status: MemberStatus.ACTIVE }
+            }
+          },
+          select: { id: true, name: true, avatar: true },
+          orderBy: { name: 'asc' }
+        })
+      : Promise.resolve([])
+  ])
+
+  return {
+    friends: friends.map((user) => ({ ...user, id: user.id.toString() })),
+    workspaces: workspaces.map((workspace) => ({ ...workspace, id: workspace.id.toString() })),
+    totalFriends: friends.length,
+    totalWorkspaces: workspaces.length
+  }
 }

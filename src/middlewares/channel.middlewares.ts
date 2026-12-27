@@ -1,10 +1,17 @@
 import { NextFunction, Response } from 'express'
-import { ChannelCreationPolicy, ChannelMemberRole, MemberStatus, WorkspaceMemberRole } from '~/constants/enum'
+import {
+  ChannelCreationPolicy,
+  ChannelMemberRole,
+  ChannelType,
+  MemberStatus,
+  WorkspaceMemberRole
+} from '~/constants/enum'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import { AuthenticatedRequest } from '~/models/requests/user.requests'
 import databaseServices from '~/services/database.services'
 import { getChannelPermissionContext } from '~/services/redis.services'
+import { isBlockedBetween } from '~/services/relation.services'
 
 /**
  * Tầng 1: Resolve context phân quyền của user trong channel.
@@ -339,6 +346,72 @@ export const checkChannelExistOnly = async (req: AuthenticatedRequest, _res: Res
       message: 'Không tìm thấy channel',
       status: httpStatus.NOTFOUND
     })
+  }
+
+  next()
+}
+
+/**
+ * Cổng cho route upload file vào channel (`POST /channels/:id/upload`, param tên `id`).
+ *
+ * - Channel tồn tại, chưa xoá.
+ * - User là member ACTIVE.
+ * - DM: 2 người chặn nhau (chiều nào) → 403 trung tính. Group channel không áp block
+ *   (giống guard socket `send_message`).
+ *
+ * Đặt TRƯỚC middleware upload để không nhận file rồi mới báo lỗi.
+ */
+export const checkChannelUploadAccess = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  const channelIdRaw = req.params.id as string
+  const { user_id } = req.decode_authorization
+
+  if (!channelIdRaw || !user_id) {
+    throw new ErrorWithStatus({
+      message: 'Không tìm thấy channelId hoặc user_id',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  const userId = BigInt(user_id)
+  const channel = await databaseServices.prisma.channel.findFirst({
+    where: { id: BigInt(channelIdRaw), deletedAt: null },
+    select: {
+      id: true,
+      type: true,
+      members: {
+        where: { userId },
+        select: { status: true }
+      }
+    }
+  })
+
+  if (!channel) {
+    throw new ErrorWithStatus({
+      message: 'Không tìm thấy channel',
+      status: httpStatus.NOTFOUND
+    })
+  }
+
+  if (channel.members[0]?.status !== MemberStatus.ACTIVE) {
+    throw new ErrorWithStatus({
+      message: 'Bạn không phải thành viên của channel này',
+      status: httpStatus.FORBIDDEN
+    })
+  }
+
+  // Chỉ DM mới áp block: lấy người còn lại trong DM rồi kiểm tra 2 chiều.
+  if (channel.type === ChannelType.DM) {
+    const otherMember = await databaseServices.prisma.channelMember.findFirst({
+      where: { channelId: channel.id, userId: { not: userId } },
+      select: { userId: true }
+    })
+
+    if (otherMember && (await isBlockedBetween(userId, otherMember.userId))) {
+      throw new ErrorWithStatus({
+        message: 'Không thể thực hiện thao tác này',
+        status: httpStatus.FORBIDDEN
+      })
+    }
   }
 
   next()

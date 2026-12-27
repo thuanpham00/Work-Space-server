@@ -1,10 +1,29 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { configChannel } from '~/constants/channel'
-import { ChannelType, FriendStatus, FriendStatusRequest } from '~/constants/enum'
+import { ChannelType, DMRequestStatus, FriendStatus, FriendStatusRequest, MemberStatus } from '~/constants/enum'
 import { ErrorWithStatus } from '~/constants/errors'
 import httpStatus from '~/constants/httpStatus'
 import databaseServices from '~/services/database.services'
 import { assertNotBlocked } from '~/services/relation.services'
+
+/**
+ * Điều kiện Prisma cho row friend: loại các cặp đã chặn (2 chiều).
+ *
+ * Block là lớp phủ độc lập, không xoá row friend. Request/tình bạn đang chờ vẫn
+ * nằm trong DB nhưng phải ẩn khỏi list/count, vì accept/reject khi bị chặn đều
+ * trả 403 → kẹt. Bỏ chặn thì tự hiện lại.
+ */
+export const notBlockedWithUser = (userId: bigint) => ({
+  NOT: {
+    OR: [
+      // đối phương (requester hoặc addressee) chặn mình
+      { requester: { blocksSent: { some: { blockedId: userId } } } },
+      { addressee: { blocksSent: { some: { blockedId: userId } } } },
+      // mình chặn đối phương
+      { requester: { blocksReceived: { some: { blockerId: userId } } } },
+      { addressee: { blocksReceived: { some: { blockerId: userId } } } }
+    ]
+  }
+})
 
 class FriendService {
   async getFriendsStatus(userId: bigint, status: string, search: string) {
@@ -35,11 +54,26 @@ class FriendService {
         }
       : undefined
 
-    let where: any
+    // Mọi list bạn bè / lời mời đều chỉ lấy các cặp của chính userId, ẩn cặp đã chặn.
+    let where: any = {
+      ...notBlockedWithUser(userId),
+      OR: [{ requesterId: userId }, { addresseeId: userId }]
+    }
 
     switch (status) {
+      case FriendStatusRequest.ACCEPTED:
+        where = {
+          ...where,
+          status: FriendStatus.ACCEPTED,
+          ...(userSearch && {
+            AND: [{ OR: [{ requester: userSearch }, { addressee: userSearch }] }]
+          })
+        }
+        break
+
       case FriendStatusRequest.REQUEST_SENT:
         where = {
+          ...where,
           requesterId: userId,
           status: FriendStatus.PENDING,
           ...(userSearch && {
@@ -50,6 +84,7 @@ class FriendService {
 
       case FriendStatusRequest.REQUEST_RECEIVED:
         where = {
+          ...where,
           addresseeId: userId,
           status: FriendStatus.PENDING,
           ...(userSearch && {
@@ -103,21 +138,27 @@ class FriendService {
   }
 
   async countFriendsStatus(userId: bigint) {
+    // Badge phải khớp với list: cặp đã chặn không được đếm.
+    const notBlocked = notBlockedWithUser(userId)
+
     const [sent, received, accepted] = await Promise.all([
       databaseServices.prisma.friend.count({
         where: {
+          ...notBlocked,
           requesterId: userId,
           status: FriendStatus.PENDING
         }
       }),
       databaseServices.prisma.friend.count({
         where: {
+          ...notBlocked,
           addresseeId: userId,
           status: FriendStatus.PENDING
         }
       }),
       databaseServices.prisma.friend.count({
         where: {
+          ...notBlocked,
           status: FriendStatus.ACCEPTED,
           OR: [{ requesterId: userId }, { addresseeId: userId }]
         }
@@ -153,13 +194,25 @@ class FriendService {
         }
       : undefined
 
+    // A (sender, NONE) thấy channelDM ngay khi có tin; B (receiver, PENDING)
+    // thấy tin nhắn chờ để Chấp nhận / Từ chối / Chặn; chỉ ẩn DECLINED.
+    // Không yêu cầu Friend = ACCEPTED (quan hệ bạn bè do tab "Tất cả" quản lý).
+    // Ẩn DM của các cặp đã chặn (2 chiều) trên cả sidebar lẫn preview/unread.
     const channelList = await databaseServices.prisma.channelMember.findMany({
       where: {
         userId: userId,
+        dmRequestStatus: { not: DMRequestStatus.DECLINED },
         channel: {
           workspace: null,
           type: ChannelType.DM,
           deletedAt: null,
+          // Chỉ trả DM đã có ít nhất 1 tin nhắn thực (không CONFIG, chưa xoá).
+          messages: {
+            some: {
+              deletedAt: null,
+              messageType: { not: 'CONFIG' }
+            }
+          },
           ...(friendSearch && {
             members: {
               some: {
@@ -167,7 +220,21 @@ class FriendService {
                 user: friendSearch
               }
             }
-          })
+          }),
+          // Ẩn DM của cặp đã chặn (2 chiều) trên cả sidebar lẫn preview/unread.
+          members: {
+            some: {
+              userId: { not: userId },
+              user: {
+                NOT: {
+                  OR: [
+                    { blocksSent: { some: { blockedId: userId } } },
+                    { blocksReceived: { some: { blockerId: userId } } }
+                  ]
+                }
+              }
+            }
+          }
         }
       },
       include: {
@@ -248,6 +315,7 @@ class FriendService {
           description: channel.description,
           type: channel.type,
           isPrivate: channel.isPrivate,
+          dmRequestStatus: member.dmRequestStatus,
           createdAt: channel.createdAt.toISOString(),
           updatedAt: channel.updatedAt.toISOString(),
           friend: friend
@@ -343,45 +411,34 @@ class FriendService {
       }
     })
 
-    // tạo channels và channel_members cho phòng chat 2 người
-    await databaseServices.prisma.channel.create({
-      data: {
-        name: 'Direct Messages',
+    // Kết bạn = mở lại DM giữa 2 bên (kể cả khi trước đó một bên từ chối tin nhắn chờ).
+    // Giữ nguyên 1 cặp = 1 channelDM + toàn bộ lịch sử tin nhắn; chỉ reset cờ
+    // dmRequestStatus của 2 ChannelMember để cả 2 thấy lại đoạn chat.
+    const dmChannel = await databaseServices.prisma.channel.findFirst({
+      where: {
         type: ChannelType.DM,
-        description: 'Phòng chat riêng tư',
-        isPrivate: true,
-        config: {
-          create: {
-            accent: configChannel.defaultAccent,
-            backgroundUrl: ''
-          }
-        }, // tạo config cho channel
-        nicknames: {
-          create: [
-            {
-              userId: userId,
-              nickname: ''
-            },
-            {
-              userId: friendId,
-              nickname: ''
-            }
-          ]
-        }, // tạo nicknames cho channel
-        members: {
-          create: [
-            {
-              userId: userId,
-              joinedAt: new Date()
-            },
-            {
-              userId: friendId,
-              joinedAt: new Date()
-            }
-          ]
-        } // tạo members cho channel
-      }
+        deletedAt: null,
+        AND: [
+          { members: { some: { userId: userId, status: MemberStatus.ACTIVE } } },
+          { members: { some: { userId: friendId, status: MemberStatus.ACTIVE } } }
+        ]
+      },
+      select: { id: true }
     })
+
+    if (dmChannel) {
+      await databaseServices.prisma.channelMember.updateMany({
+        where: {
+          channelId: dmChannel.id,
+          userId: { in: [userId, friendId] },
+          dmRequestStatus: { not: DMRequestStatus.ACCEPTED }
+        },
+        data: { dmRequestStatus: DMRequestStatus.ACCEPTED }
+      })
+    }
+
+    // Kết bạn chỉ tạo/cập nhật Friend, KHÔNG tạo channel DM.
+    // Channel DM chỉ được tạo khi A hoặc B gửi tin nhắn đầu tiên (socket send_message).
   }
 
   async rejectFriend(userId: bigint, friendId: bigint) {

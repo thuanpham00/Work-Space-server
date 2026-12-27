@@ -3,6 +3,7 @@ import { configChannel, INVITE_LINK_CREATE_COOLDOWN_MS } from '~/constants/chann
 import {
   ChannelMemberRole,
   ChannelType,
+  DMRequestStatus,
   MessageType,
   WorkspaceMemberRole,
   FriendStatus,
@@ -2810,6 +2811,263 @@ export async function syncWorkspaceMember(
     await invalidateChannelPermissionContext(channelId, userId)
     await invalidateChannelMembers(channelId)
   }
+}
+
+export interface ForwardTargetFriend {
+  userId: string
+  username: string | null
+  displayName: string | null
+  fullName: string | null
+  avatar: string | null
+  channelId: string | null
+}
+
+export interface ForwardTargetChannel {
+  channelId: string
+  name: string | null
+  isPrivate: boolean
+  /** Giá trị enum ChannelMemberRole ("OWNER" | "ADMIN" | "MEMBER"). */
+  role: string
+  workspaceId: string
+  workspaceName: string | null
+  workspaceAvatar: string | null
+  /** Giá trị enum WorkspaceMemberRole ("OWNER" | "MEMBER"). */
+  workspaceRole: string
+}
+
+export interface ForwardTargetsResponse {
+  friends: ForwardTargetFriend[]
+  channels: ForwardTargetChannel[]
+}
+
+/**
+ * Lấy hoặc tạo DM channel giữa 2 user (idempotent).
+ * Dùng chung cho acceptFriend, chuyển tiếp tin nhắn và (sau này) tin nhắn chờ.
+ * Kiểm tra block 2 chiều trước khi tạo, không tạo trùng trong race nhờ
+ * kiểm tra lại sau khi Prisma báo unique constraint (P2002).
+ */
+/**
+ * Tìm DM đã có ít nhất 1 tin nhắn thực giữa 2 user.
+ * Dùng cho nút "Nhắn tin": nếu chưa có tin → chưa tạo channel, trả null
+ * (channel chỉ được tạo khi tin đầu tiên được gửi).
+ */
+export const findExistingDMWithMessage = async (userA: bigint, userB: bigint) => {
+  const channel = await databaseServices.prisma.channel.findFirst({
+    where: {
+      type: ChannelType.DM,
+      deletedAt: null,
+      AND: [
+        { members: { some: { userId: userA, status: MemberStatus.ACTIVE } } },
+        { members: { some: { userId: userB, status: MemberStatus.ACTIVE } } }
+      ],
+      messages: { some: { deletedAt: null, messageType: { not: 'CONFIG' } } }
+    },
+    select: { id: true }
+  })
+  return channel?.id ?? null
+}
+
+export const getOrCreateDM = async (userA: bigint, userB: bigint) => {
+  if (userA === userB) {
+    throw new ErrorWithStatus({
+      message: 'Không thể tạo cuộc trò chuyện với chính mình',
+      status: httpStatus.BAD_REQUESTED
+    })
+  }
+  await assertNotBlocked(userA, userB)
+
+  const existing = await databaseServices.prisma.channel.findFirst({
+    where: {
+      type: ChannelType.DM,
+      deletedAt: null,
+      AND: [
+        { members: { some: { userId: userA, status: MemberStatus.ACTIVE } } },
+        { members: { some: { userId: userB, status: MemberStatus.ACTIVE } } }
+      ]
+    },
+    select: { id: true }
+  })
+  if (existing) return existing.id
+
+  try {
+    const created = await databaseServices.prisma.channel.create({
+      data: {
+        name: 'Direct Messages',
+        type: ChannelType.DM,
+        description: 'Phòng chat riêng tư',
+        isPrivate: true,
+        config: {
+          create: {
+            accent: configChannel.defaultAccent,
+            backgroundUrl: ''
+          }
+        },
+        nicknames: {
+          create: [
+            { userId: userA, nickname: '' },
+            { userId: userB, nickname: '' }
+          ]
+        },
+        members: {
+          create: [
+            { userId: userA, joinedAt: new Date() },
+            { userId: userB, joinedAt: new Date() }
+          ]
+        }
+      },
+      select: { id: true }
+    })
+    return created.id
+  } catch (error: any) {
+    // Race: 2 request cùng tạo DM → đọc lại channel vừa được tạo.
+    if (error?.code === 'P2002') {
+      const raced = await databaseServices.prisma.channel.findFirst({
+        where: {
+          type: ChannelType.DM,
+          deletedAt: null,
+          AND: [{ members: { some: { userId: userA } } }, { members: { some: { userId: userB } } }]
+        },
+        select: { id: true }
+      })
+      if (raced) return raced.id
+    }
+    throw error
+  }
+}
+
+/**
+ * Danh sách đích chuyển tiếp tin nhắn (1 lần gọi):
+ * - Bạn bè: khớp đúng danh sách "Tin nhắn trực tiếp" (/friends/channels) —
+ *   chỉ các user có DM channel ACTIVE với mình, đã lọc block 2 chiều (mỗi người 1 dòng).
+ * - Channel thuộc mọi workspace user là member ACTIVE, kèm tên workspace để hiển thị kế bên.
+ */
+export const getForwardTargets = async (userId: bigint): Promise<ForwardTargetsResponse> => {
+  const [dmMemberships, channelMemberships] = await Promise.all([
+    databaseServices.prisma.channelMember.findMany({
+      where: {
+        userId,
+        status: MemberStatus.ACTIVE,
+        // Chỉ forward tới DM bình thường / đã chấp nhận có tin, không forward vào request đang chờ/từ chối
+        dmRequestStatus: { in: [DMRequestStatus.NONE, DMRequestStatus.ACCEPTED] },
+        channel: {
+          workspace: null,
+          type: ChannelType.DM,
+          deletedAt: null,
+          messages: {
+            some: {
+              deletedAt: null,
+              messageType: { not: 'CONFIG' }
+            }
+          },
+          members: {
+            some: { userId: { not: userId }, status: MemberStatus.ACTIVE }
+          },
+          // Chặn 2 chiều: ẩn DM nếu một trong hai bên chặn bên kia.
+          OR: [
+            { createdBy: null },
+            {
+              createdBy: {
+                blocksSent: { none: { blockedId: userId } },
+                blocksReceived: { none: { blockerId: userId } }
+              }
+            }
+          ],
+          AND: [
+            {
+              members: {
+                every: {
+                  user: {
+                    blocksSent: { none: { blockedId: userId } },
+                    blocksReceived: { none: { blockerId: userId } }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      select: {
+        channel: {
+          select: {
+            id: true,
+            members: {
+              where: { userId: { not: userId }, status: MemberStatus.ACTIVE },
+              select: {
+                user: {
+                  select: { id: true, username: true, displayName: true, fullName: true, avatar: true }
+                }
+              }
+            }
+          }
+        }
+      }
+    }),
+    databaseServices.prisma.channelMember.findMany({
+      where: {
+        userId,
+        status: MemberStatus.ACTIVE,
+        channel: {
+          deletedAt: null,
+          type: { in: [ChannelType.TEXT, ChannelType.VOICE] },
+          workspace: { deletedAt: null, members: { some: { userId, status: MemberStatus.ACTIVE } } }
+        }
+      },
+      select: {
+        role: true,
+        channel: {
+          select: {
+            id: true,
+            name: true,
+            isPrivate: true,
+            workspaceId: true,
+            workspace: {
+              select: {
+                id: true,
+                name: true,
+                avatar: true,
+                members: { where: { userId, status: MemberStatus.ACTIVE }, select: { role: true } }
+              }
+            }
+          }
+        }
+      },
+      orderBy: { joinedAt: 'asc' }
+    })
+  ])
+
+  const friends: ForwardTargetFriend[] = dmMemberships
+    .flatMap((m): ForwardTargetFriend[] => {
+      const user = m.channel.members.find((member) => member.user)?.user
+      if (!user) return []
+      return [
+        {
+          userId: user.id.toString(),
+          username: user.username,
+          displayName: user.displayName,
+          fullName: user.fullName,
+          avatar: user.avatar,
+          channelId: m.channel.id.toString()
+        }
+      ]
+    })
+    .sort((a, b) =>
+      (a.displayName || a.fullName || a.username || '').localeCompare(b.displayName || b.fullName || b.username || '')
+    )
+
+  const channels: ForwardTargetChannel[] = channelMemberships
+    .filter((m) => m.channel.workspace)
+    .map((m) => ({
+      channelId: m.channel.id.toString(),
+      name: m.channel.name,
+      isPrivate: m.channel.isPrivate,
+      role: m.role,
+      workspaceId: m.channel.workspace!.id.toString(),
+      workspaceName: m.channel.workspace!.name,
+      workspaceAvatar: m.channel.workspace!.avatar,
+      workspaceRole: m.channel.workspace!.members[0]?.role ?? WorkspaceMemberRole.MEMBER
+    }))
+
+  return { friends, channels }
 }
 
 export default new ChannelService()
