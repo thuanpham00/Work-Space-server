@@ -283,25 +283,18 @@ class DMRequestService {
     return member?.userId ?? null
   }
 
-  /** Chấp nhận: PENDING -> ACCEPTED cho mình, đồng thời gỡ PENDING của chiều còn lại
-   *  (2 bên cùng mở DM, không bên nào kẹt banner chờ). Không tạo row Friend. */
+  /** Chấp nhận: mở DM 2 chiều (cả 2 member → ACCEPTED), không tạo row Friend.
+   *  Bắt buộc cập nhật cả người gửi: sau tin đầu A đang NONE, nếu chỉ set mình
+   *  ACCEPTED thì khi B reply, ensureDMRequestOnSend sẽ nâng A lên PENDING
+   *  → A lại rơi vào banner "Tin nhắn chờ" do chính mình khởi tạo. */
   async acceptDMRequest(userId: bigint, channelId: bigint) {
     await this.assertPendingDM(userId, channelId)
-    await databaseServices.prisma.$transaction([
-      databaseServices.prisma.channelMember.update({
-        where: { channelId_userId: { channelId, userId } },
-        data: { dmRequestStatus: DMRequestStatus.ACCEPTED }
-      }),
-      // Nếu chiều ngược cũng đang PENDING thì mở luôn cho phía kia.
-      databaseServices.prisma.channelMember.updateMany({
-        where: {
-          channelId,
-          userId: { not: userId },
-          dmRequestStatus: DMRequestStatus.PENDING
-        },
-        data: { dmRequestStatus: DMRequestStatus.ACCEPTED }
-      })
-    ])
+    const otherMemberId = await this.getDMRequestSenderId(userId, channelId)
+    const memberIds = otherMemberId ? [userId, otherMemberId] : [userId]
+    await databaseServices.prisma.channelMember.updateMany({
+      where: { channelId, userId: { in: memberIds } },
+      data: { dmRequestStatus: DMRequestStatus.ACCEPTED }
+    })
     await resetDMRequestUnread(userId.toString())
     return { channelId: channelId.toString(), status: DMRequestStatus.ACCEPTED }
   }

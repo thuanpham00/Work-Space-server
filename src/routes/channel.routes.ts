@@ -45,7 +45,7 @@ import {
 } from '~/controllers/channel.controller'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
 import { asyncHandler, validate, validateParams, validateQuery } from '~/middlewares/errorHandler.middlewares'
-import { queryBase, querySearch } from '~/models/schemas/query.schema'
+import { queryAttachment, queryBase, querySearch } from '~/models/schemas/query.schema'
 import {
   channelIdAndCodeParamSchema,
   channelIdAndMessageIdParamSchema,
@@ -223,7 +223,7 @@ router.get(
   '/:channelId/attachments',
   accessTokenValidator,
   validateParams(channelIdSchema),
-  validateQuery(queryBase),
+  validateQuery(queryAttachment),
   checkChannelExistAndUserIsMember,
   asyncHandler(getChannelAttachmentsController)
 )

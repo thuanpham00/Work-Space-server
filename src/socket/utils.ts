@@ -269,6 +269,10 @@ export const handleSendMessage = async (
   const channelId = Number(data.channel_id)
   const isFiles = Array.isArray(data.files) && data.files.length > 0
 
+  // Người gửi đã từ chối DM này → từ chối im lặng, không ghi tin và không đẩy
+  // bên kia vào PENDING (nếu không, tin của bên từ chối lại mở request ngược).
+  if (await isDmSenderDeclined(userId, channelId)) return null
+
   // Validate tin gốc: phải tồn tại, cùng channel, chưa thu hồi và không phải tin hệ thống.
   // Không hợp lệ → gửi như tin thường thay vì chặn tin mới.
   let replyToId: bigint | null = null
@@ -439,6 +443,8 @@ export const handleSendGif = async (
   const { userId, user_id, data } = params
   const channelId = Number(data.channel_id)
 
+  if (await isDmSenderDeclined(userId, channelId)) return
+
   const res = await databaseServices.prisma.message.create({
     data: {
       channelId,
@@ -508,6 +514,25 @@ export const isMemberChannel = async (userId: number, channelId: number): Promis
     select: { status: true }
   })
   return member?.status === MemberStatus.ACTIVE
+}
+
+/**
+ * Người gửi đã từ chối tin nhắn chờ của DM này → không được gửi thêm.
+ * Check ở handleSendMessage / handleSendGif để tránh tin từ phía DECLINED
+ * vô tình mở lại request (PENDING) cho phía còn lại.
+ * Channel thường / workspace trả false.
+ */
+export const isDmSenderDeclined = async (senderId: number, channelId: number): Promise<boolean> => {
+  const member = await databaseServices.prisma.channelMember.findUnique({
+    where: {
+      channelId_userId: {
+        channelId: BigInt(channelId),
+        userId: BigInt(senderId)
+      }
+    },
+    select: { dmRequestStatus: true, channel: { select: { type: true } } }
+  })
+  return member?.channel.type === ChannelType.DM && member.dmRequestStatus === DMRequestStatus.DECLINED
 }
 
 /**

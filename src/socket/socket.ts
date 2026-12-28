@@ -161,6 +161,7 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
             user_id,
             data: { ...data, channel_id: channelId.toString() }
           })
+          if (!res) return ack?.({ ok: false })
           return ack?.({ ok: true, message: res, channelId: channelId.toString() })
         } catch {
           return ack?.({ ok: false })
@@ -170,10 +171,11 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
       const isMember = await isMemberChannel(userId, Number(data.channel_id))
       if (!isMember) return ack?.({ ok: false })
 
-      // DM bị chặn → bỏ qua im lặng, không lộ ai chặn ai.
+      // DM bị chặn hoặc người gửi đã từ chối request → bỏ qua im lặng.
       if (await isDmBlocked(userId, Number(data.channel_id))) return ack?.({ ok: false })
 
       const res = await handleSendMessage(io as Server, { userId, user_id, data })
+      if (!res) return ack?.({ ok: false })
       ack?.({ ok: true, message: res, channelId: String(data.channel_id) })
     })
 
