@@ -57,8 +57,7 @@ export const loginController = async (req: Request, res: Response) => {
   const { accessToken, refreshToken, user: userInfo } = await userService.login(body)
 
   res.cookie('refresh_token', refreshToken, {
-    httpOnly: true, // chặn client javascript không thể truy cập
-    // secure: true, // chỉ cho phép cookie gửi qua kết nối HTTPS
+    httpOnly: true,
     sameSite: 'lax',
     maxAge: 100 * 24 * 60 * 60 * 1000, // Đồng bộ thời gian sống cookie (100 ngày)
     path: '/'
@@ -105,7 +104,6 @@ export const refreshTokenController = async (req: AuthenticatedRequest, res: Res
 
   res.cookie('refresh_token', refresh_token_new, {
     httpOnly: true,
-    // secure: true,
     sameSite: 'lax',
     maxAge: 100 * 24 * 60 * 60 * 1000, // Đồng bộ thời gian sống cookie (100 ngày)
     path: '/'

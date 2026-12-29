@@ -1,6 +1,5 @@
 import type { Server } from 'socket.io'
 
-// định nghĩa instance của socket.io
 let ioInstance: Server | null = null
 
 // Resolve khi io đã sẵn sàng (adapter đã attach + connection handler đã đăng ký)

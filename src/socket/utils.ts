@@ -30,7 +30,6 @@ export const Socket_Room = {
   channel: (channelId: string) => `channel:${channelId}`
 }
 
-// cập nhật trạng thái đã đọc tin nhắn của user trong channel
 export const upsertChannelReadState = async (
   userId: number,
   channelId: number,
@@ -96,7 +95,6 @@ export const upsertSenderReadState = async (userId: number, channelId: number, m
 export const markReadToMessage = async (userId: number, channelId: number, messageId: number): Promise<boolean> => {
   const targetId = BigInt(messageId)
 
-  // 1. Lấy state hiện tại → không bao giờ đi lùi mốc đọc.
   const current = await databaseServices.prisma.channelReadState.findUnique({
     where: {
       userId_channelId: {
@@ -178,25 +176,20 @@ export const handleRefreshToken = async (refresh_token: string, socket: Socket):
       return { ok: false, reason: 'invalid' }
     }
 
-    // Tạo tokens mới
     const { accessToken, refreshToken: newRefreshToken } = await userServices.refreshToken({
       token: refresh_token,
       user_id: decode_refreshToken.user_id,
       exp: decode_refreshToken.exp
     })
-    // Cập nhật socket auth với token mới
     socket.handshake.auth.access_token = accessToken
     socket.handshake.auth.refresh_token = newRefreshToken
 
-    // Gửi tokens mới về client
     socket.emit('token_refresh', {
       accessToken,
       refreshToken: newRefreshToken
     })
     return { ok: true }
   } catch (error) {
-    // nếu refreshToken hết hạn thì bắn lên client cho logout
-    // sau đó disconnect
     if (error instanceof TokenExpiredError) {
       socket.emit('auth_error', {
         message: 'Unauthorized',
@@ -211,7 +204,6 @@ export const handleRefreshToken = async (refresh_token: string, socket: Socket):
   }
 }
 
-// xử lý gửi tin nhắn
 /**
  * Tăng unread counter cho tất cả member của channel (trừ người gửi).
  *

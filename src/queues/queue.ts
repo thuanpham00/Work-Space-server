@@ -2,14 +2,12 @@ import { Queue } from 'bullmq'
 import IORedis from 'ioredis'
 import { envConfig } from '~/utils/config'
 
-// ============ CONNECTION ============
 // BullMQ cần 1 connection riêng (không dùng ioredis singleton vì cần config đặc biệt)
 const connection = new IORedis(envConfig.redis_url, {
   // Lý do: BullMQ tự quản lý retry, không để ioredis tự retry
   maxRetriesPerRequest: null
 })
 
-// ============ QUEUE DEFINITION ============
 export const unreadQueue = new Queue('unread-batch', {
   connection,
   defaultJobOptions: {
@@ -20,12 +18,10 @@ export const unreadQueue = new Queue('unread-batch', {
   }
 })
 
-// Log khi queue có lỗi
 unreadQueue.on('error', (err) => {
   console.error('[unreadQueue] error:', err)
 })
 
-// ============ RECONCILE QUEUE (Phase 5) ============
 // Queue để reconcile counter Redis với DB (tự sửa lệch).
 // Dùng BullMQ repeat job → chỉ 1 instance chạy mỗi lần.
 export const unreadReconcileQueue = new Queue('unread-reconcile', {

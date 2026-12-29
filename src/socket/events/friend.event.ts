@@ -46,7 +46,6 @@ export const emitToAddFriend = async (userId: bigint, friendId: bigint): Promise
   try {
     const [requester, addressee] = await Promise.all([getUserBrief(userId), getUserBrief(friendId)])
 
-    // 1. Notification cho B (người nhận lời mời), actor = A (người gửi)
     await emitToUserAndPushNotification({
       userId: friendId,
       type: NotificationType.FRIEND_REQUEST,
@@ -63,7 +62,6 @@ export const emitToAddFriend = async (userId: bigint, friendId: bigint): Promise
       } satisfies FriendRequestPayload
     })
 
-    // 2. Event realtime cho A (người gửi lời mời)
     emitToUser(userId, 'friend_request_sent', {
       friendId: addressee.id,
       friendName: addressee.name,
@@ -90,10 +88,8 @@ export const emitToCancelFriendRequest = async (userId: bigint, friendId: bigint
   try {
     const [canceller, addressee] = await Promise.all([getUserBrief(userId), getUserBrief(friendId)])
 
-    // 1. Xoá notification lời mời còn sót ở phía B (người nhận), actor = A (người gửi)
     await notificationServices.deleteFriendRequestNotifications(friendId, userId)
 
-    // 2. Event realtime cho A (người hủy) — đồng bộ tab/thiết bị khác của A
     emitToUser(userId, 'friend_request_resolved', {
       friendId: addressee.id,
       friendName: addressee.name,
@@ -101,7 +97,6 @@ export const emitToCancelFriendRequest = async (userId: bigint, friendId: bigint
       action: 'cancelled'
     } satisfies FriendRequestPayload)
 
-    // 3. Event realtime cho B (người nhận lời mời) — refresh list "yêu cầu đã nhận"
     emitToUser(friendId, 'friend_request_withdrawn', {
       friendId: canceller.id,
       friendName: canceller.name,
@@ -125,10 +120,8 @@ export const emitToAcceptFriend = async (userId: bigint, friendId: bigint): Prom
   try {
     const [accepter, receiver] = await Promise.all([getUserBrief(userId), getUserBrief(friendId)])
 
-    // 1. Xoá notification lời mời gốc ở phía B (người nhận), actor = A (người gửi)
     await notificationServices.deleteFriendRequestNotifications(friendId, userId)
 
-    // 2. Notification cho A (người gửi lời mời), actor = B (người vừa đồng ý)
     await emitToUserAndPushNotification({
       userId: friendId,
       type: NotificationType.FRIEND_REQUEST_ACCEPTED,
@@ -145,7 +138,6 @@ export const emitToAcceptFriend = async (userId: bigint, friendId: bigint): Prom
       } satisfies FriendRequestPayload
     })
 
-    // 3. Event realtime cho B (người vừa đồng ý) — refresh danh sách bạn bè
     emitToUser(userId, 'friend_request_resolved', {
       friendId: receiver.id,
       friendName: receiver.name,
@@ -173,10 +165,8 @@ export const emitToRejectFriend = async (userId: bigint, friendId: bigint): Prom
   try {
     const [rejector, requester] = await Promise.all([getUserBrief(userId), getUserBrief(friendId)])
 
-    // 1. Xoá notification lời mời còn sót ở phía B (người nhận), actor = A (người gửi)
     await notificationServices.deleteFriendRequestNotifications(friendId, userId)
 
-    // 2. Event realtime cho A (người gửi lời mời) — biết bị từ chối
     emitToUser(friendId, 'friend_request_resolved', {
       friendId: rejector.id,
       friendName: rejector.name,
@@ -184,7 +174,6 @@ export const emitToRejectFriend = async (userId: bigint, friendId: bigint): Prom
       action: 'rejected'
     } satisfies FriendRequestPayload)
 
-    // 3. Event realtime cho B (người vừa từ chối) — đồng bộ tab/thiết bị khác
     emitToUser(userId, 'friend_request_withdrawn', {
       friendId: requester.id,
       friendName: requester.name,

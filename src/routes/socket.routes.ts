@@ -15,7 +15,6 @@ router.post(
 
     res.cookie('refresh_token', refreshToken, {
       httpOnly: true,
-      // secure: true,
       sameSite: 'lax',
       maxAge: 100 * 24 * 60 * 60 * 1000, // Đồng bộ thời gian sống cookie (100 ngày)
       path: '/'

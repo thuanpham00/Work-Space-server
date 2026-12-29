@@ -89,23 +89,29 @@ router.get('/forward-targets', accessTokenValidator, asyncHandler(getForwardTarg
 // lấy / tạo DM channel với 1 người dùng (idempotent, dùng cho chuyển tiếp)
 router.post('/dm', accessTokenValidator, asyncHandler(getOrCreateDMController))
 
-// Tin nhắn chờ (đặt trước /:channelId)
+// lấy số tin nhắn chờ (đặt trước /:channelId)
 router.get('/requests/count', accessTokenValidator, asyncHandler(getDMRequestCountController))
 
+// lấy danh sách tin nhắn chờ (đặt trước /:channelId)
 router.get('/requests', accessTokenValidator, asyncHandler(getDMRequestsController))
 
+// chi tiết 1 tin nhắn chờ
 router.get(
   '/:channelId/request',
   accessTokenValidator,
   validateParams(channelIdSchema),
   asyncHandler(getDMRequestDetailController)
 )
+
+// chấp nhận tin nhắn chờ (PENDING -> ACCEPTED), không tự kết bạn
 router.post(
   '/:channelId/request/accept',
   accessTokenValidator,
   validateParams(channelIdSchema),
   asyncHandler(acceptDMRequestController)
 )
+
+// từ chối tin nhắn chờ (PENDING -> DECLINED)
 router.post(
   '/:channelId/request/decline',
   accessTokenValidator,
@@ -132,7 +138,7 @@ router.get(
   asyncHandler(getChannelMessagesController)
 )
 
-// "Xóa cuộc trò chuyện" phía mình (kiểu WhatsApp): chỉ ẩn với user gọi API, DM channel.
+// xóa cuộc trò chuyện phía mình (kiểu WhatsApp): chỉ ẩn với user gọi API, DM channel
 router.delete(
   '/:channelId/messages',
   accessTokenValidator,
@@ -218,7 +224,7 @@ router.delete(
   asyncHandler(removeReactionController)
 )
 
-// lấy tin nhắn của phòng chat dựa trên channelId
+// lấy danh sách attachments của channel
 router.get(
   '/:channelId/attachments',
   accessTokenValidator,
@@ -228,7 +234,7 @@ router.get(
   asyncHandler(getChannelAttachmentsController)
 )
 
-// Lấy danh sách lời mời + yêu cầu tham gia channel (chỉ OWNER/ADMIN của channel)
+// lấy danh sách lời mời + yêu cầu tham gia channel (chỉ OWNER/ADMIN)
 router.get(
   '/:channelId/requests',
   accessTokenValidator,
@@ -250,10 +256,7 @@ router.get(
   asyncHandler(getFriendsToInviteController)
 )
 
-// GET link ACTIVE hiện tại
-// MEMBER được XEM link trên kênh public (không tạo/thu hồi được - xem 2 route dưới),
-// OWNER/ADMIN được xem trên mọi kênh.
-// Link chỉ dùng được ở kênh public → publicChannelOnlyValidator chặn kênh riêng tư.
+// lấy link mời ACTIVE hiện tại (chỉ kênh public; MEMBER xem được, OWNER/ADMIN xem trên mọi kênh)
 router.get(
   '/:channelId/link',
   accessTokenValidator,
@@ -273,8 +276,7 @@ router.post(
   asyncHandler(createChannelController)
 )
 
-// cập nhật channel (không cho update type)
-// Chỉ OWNER/ADMIN mới được sửa thông tin kênh (tên, mô tả, category, isPrivate)
+// cập nhật thông tin channel (không cho update type, chỉ OWNER/ADMIN)
 router.patch(
   '/:channelId',
   accessTokenValidator,
@@ -285,7 +287,7 @@ router.patch(
   asyncHandler(updateChannelController)
 )
 
-// upload ảnh
+// upload file tin nhắn
 router.post(
   '/:id/upload',
   accessTokenValidator,
@@ -295,8 +297,7 @@ router.post(
   asyncHandler(uploadFileMessageController)
 )
 
-// cập nhật theme/nền của channel
-// Theme là tuỳ chỉnh cá nhân (nền/màu đoạn chat) → mọi thành viên đều set được
+// cập nhật theme/nền của channel (tuỳ chỉnh cá nhân, mọi thành viên đều set được)
 router.patch(
   '/:channelId/settings',
   accessTokenValidator,
@@ -306,8 +307,7 @@ router.patch(
   asyncHandler(updateChannelSettingsController)
 )
 
-// cập nhật biệt danh thành viên
-// Biệt danh là tuỳ chỉnh cá nhân → mọi thành viên đều đặt được cho bất kỳ ai
+// cập nhật biệt danh thành viên (tuỳ chỉnh cá nhân, mọi thành viên đều đặt được)
 router.patch(
   '/:channelId/nicknames',
   accessTokenValidator,
@@ -317,9 +317,7 @@ router.patch(
   asyncHandler(updateChannelNicknameController)
 )
 
-// Tạo link mới
-// Chỉ OWNER/ADMIN được TẠO link (MEMBER chỉ xem qua route GET ở trên).
-// Link chỉ dùng được ở kênh public → publicChannelOnlyValidator chặn kênh riêng tư.
+// tạo link mời mới (chỉ OWNER/ADMIN, chỉ kênh public)
 router.post(
   '/:channelId/link',
   accessTokenValidator,
@@ -331,9 +329,7 @@ router.post(
   asyncHandler(createInviteLinkController)
 )
 
-// Thu hồi link
-// Chỉ OWNER/ADMIN được THU HỒI link (MEMBER chỉ xem qua route GET ở trên).
-// Link chỉ dùng được ở kênh public → publicChannelOnlyValidator chặn kênh riêng tư.
+// thu hồi link mời (chỉ OWNER/ADMIN, chỉ kênh public)
 router.patch(
   '/:channelId/link/:code/revoke',
   accessTokenValidator,
@@ -362,8 +358,7 @@ router.delete(
   asyncHandler(cancelJoinRequestController)
 )
 
-// Gửi lời mời vào channel
-// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
+// gửi lời mời vào channel (MEMBER trên kênh public, OWNER/ADMIN trên mọi kênh)
 router.post(
   '/:channelId/invite',
   accessTokenValidator,
@@ -374,8 +369,7 @@ router.post(
   asyncHandler(inviteUserToChannelController)
 )
 
-// Thu hồi lời mời đã gửi
-// MEMBER được phép trên kênh public, OWNER/ADMIN được phép trên mọi kênh
+// thu hồi lời mời đã gửi (MEMBER trên kênh public, OWNER/ADMIN trên mọi kênh)
 router.delete(
   '/:channelId/invites/:userId',
   accessTokenValidator,

@@ -97,8 +97,8 @@ export const updateChannelSettingsController = async (req: AuthenticatedRequest,
 
   io?.to(Socket_Room.channel(channelId.toString())).emit('channel_settings_updated', {
     channelId
-  }) // cập nhật cấu hình channel
-  io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage) // cập nhật tin nhắn
+  })
+  io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage)
 
   const response: ApiResponse<{ channelConfig: ChannelConfig }> = {
     message: 'Cập nhật cấu hình channel thành công',
@@ -123,8 +123,8 @@ export const updateChannelNicknameController = async (req: AuthenticatedRequest,
 
   io?.to(Socket_Room.channel(channelId.toString())).emit('channel_nicknames_updated', {
     channelId
-  }) // cập nhật nickname channel
-  io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage) // cập nhật tin nhắn
+  })
+  io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage)
 
   const response: ApiResponse<{ channelNickname: ChannelMemberNickname }> = {
     message: 'Cập nhật nickname channel thành công',
@@ -165,8 +165,7 @@ export const updateChannelController = async (req: AuthenticatedRequest, res: Re
     BigInt(actorId)
   )
 
-  // So sánh giá trị CŨ vs MỚI để biết chính xác field nào thực sự đổi
-  // → chỉ tạo notification khi có thay đổi thật (tránh spam chuông).
+  // So sánh CŨ vs MỚI để chỉ tạo notification khi có thay đổi thật (tránh spam chuông).
   const previous = channel.previous
   const privacyChanged = previous.isPrivate !== channel.isPrivate
 
@@ -191,17 +190,15 @@ export const updateChannelController = async (req: AuthenticatedRequest, res: Re
       changedFields: privacyChanged ? [] : changedFields
     })
   } else {
-    // Không có field nào đổi (bấm "Lưu" mà không sửa gì) → chỉ sync UI, không tạo noti.
+    // Không có field nào đổi → chỉ sync UI, không tạo noti.
     await emitChannelMembersUpdated({
       channelId: BigInt(channelId),
       eventName: 'channel_updated'
     })
   }
 
-  // Đổi privacy có thể đổi link mời:
-  // - Public → private: link ACTIVE bị thu hồi.
-  // - Private → public: tạo link mới (không hết hạn) nếu chưa có.
-  // Emit để client invalidate cache `linkInviteChannel` (input link ở MemberModal/Settings).
+  // Đổi privacy có thể đổi link mời (public → private thu hồi, private → public tạo mới)
+  // → emit để client invalidate cache `linkInviteChannel`.
   for (const code of revokedInviteCodes) {
     await emitChannelLinkUpdated({
       channelId: BigInt(channelId),
@@ -246,7 +243,7 @@ export const createInviteLinkController = async (req: AuthenticatedRequest, res:
 
   const invite = await channelServices.createInviteLink(BigInt(channelId), BigInt(user_id), ttlSeconds)
 
-  // Mọi member (có quyền mời) đang mở modal ở tab/thiết bị khác → đồng bộ link mới.
+  // Đồng bộ link mới tới các tab/thiết bị khác của member có quyền mời.
   await emitChannelLinkUpdated({
     channelId: BigInt(channelId),
     actorId: BigInt(user_id),
@@ -339,7 +336,7 @@ export const clearConversationController = async (req: AuthenticatedRequest, res
 
   const clearedUpToMessageId = data.clearedUpToMessageId?.toString() ?? null
 
-  // Đồng bộ các tab / thiết bị khác của CHÍNH người xóa. Người kia không nhận.
+  // Chỉ đồng bộ các tab / thiết bị khác của chính người xóa; người kia không nhận.
   emitChannelCleared(BigInt(userId), {
     channelId: channelId.toString(),
     clearedUpToMessageId
@@ -383,7 +380,7 @@ export const pinMessageController = async (req: AuthenticatedRequest, res: Respo
     BigInt(userId)
   )
 
-  // Đồng bộ cho những user đang mở channel này (thanh pin + icon 📌 trên tin nhắn).
+  // Đồng bộ thanh pin + icon 📌 cho user đang mở channel.
   emitChannelPinUpdated(BigInt(channelId), {
     channelId: channelId.toString(),
     action: 'pinned',
@@ -393,7 +390,6 @@ export const pinMessageController = async (req: AuthenticatedRequest, res: Respo
     pinnedAt: pinnedMessage.pinnedAt
   })
 
-  // Message hệ thống ghi log thao tác ghim.
   io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage)
 
   const response: ApiResponse<{ message: Message }> = {
@@ -423,7 +419,6 @@ export const unpinMessageController = async (req: AuthenticatedRequest, res: Res
     })
   }
 
-  // Đồng bộ cho những user đang mở channel này.
   emitChannelPinUpdated(BigInt(channelId), {
     channelId: channelId.toString(),
     action: 'unpinned',
@@ -433,7 +428,6 @@ export const unpinMessageController = async (req: AuthenticatedRequest, res: Res
     pinnedAt: new Date().toISOString()
   })
 
-  // Message hệ thống ghi log thao tác bỏ ghim.
   if (configMessage) {
     io?.to(Socket_Room.channel(channelId.toString())).emit('receive_message', configMessage)
   }
@@ -454,7 +448,6 @@ export const recallMessageController = async (req: AuthenticatedRequest, res: Re
 
   const result = await channelServices.recallMessage(BigInt(channelId), BigInt(messageId), BigInt(userId))
 
-  // Đồng bộ cho những user đang mở channel này.
   emitMessageRecalled(BigInt(channelId), {
     channelId: result.channelId,
     messageId: result.messageId,
@@ -478,7 +471,6 @@ export const editMessageController = async (req: AuthenticatedRequest, res: Resp
 
   const result = await channelServices.editMessage(BigInt(channelId), BigInt(messageId), BigInt(userId), content)
 
-  // Đồng bộ cho những user đang mở channel này.
   emitMessageEdited(BigInt(channelId), {
     channelId: result.channelId,
     messageId: result.messageId,
@@ -509,7 +501,6 @@ export const addReactionController = async (req: AuthenticatedRequest, res: Resp
     shortcode
   })
 
-  // Đồng bộ cho những user đang mở channel này (chip cảm xúc dưới tin nhắn).
   emitMessageReactionUpdated(BigInt(channelId), {
     channelId,
     messageId,
@@ -535,7 +526,6 @@ export const removeReactionController = async (req: AuthenticatedRequest, res: R
 
   const reactions = await channelServices.removeReaction(BigInt(channelId), BigInt(messageId), BigInt(userId), unified)
 
-  // Đồng bộ cho những user đang mở channel này.
   emitMessageReactionUpdated(BigInt(channelId), {
     channelId,
     messageId,
@@ -695,7 +685,7 @@ export const requestJoinChannelController = async (req: AuthenticatedRequest, re
 
   const result = await channelServices.requestJoinChannel(BigInt(channelId), BigInt(user_id))
 
-  // Báo chính user đó (đồng bộ các tab/thiết bị khác) + tạo notification "đã gửi yêu cầu".
+  // Đồng bộ + tạo notification "đã gửi yêu cầu".
   await notifyChannelRequestSent({
     channelId: BigInt(channelId),
     userId: BigInt(user_id)
@@ -719,7 +709,7 @@ export const cancelJoinRequestController = async (req: AuthenticatedRequest, res
 
   const result = await channelServices.cancelJoinRequest(BigInt(channelId), BigInt(user_id))
 
-  // Báo chính user đó (đồng bộ các tab/thiết bị khác) + xoá notification "đã gửi yêu cầu".
+  // Đồng bộ + xoá notification "đã gửi yêu cầu".
   await notifyChannelRequestCancelled({
     channelId: BigInt(channelId),
     userId: BigInt(user_id)
@@ -744,7 +734,7 @@ export const inviteUserToChannelController = async (req: AuthenticatedRequest, r
 
   const result = await channelServices.inviteUserToChannel(BigInt(channelId), BigInt(userId), BigInt(user_id))
 
-  // Báo user được mời (nhóm 1) → toast + gỡ trạng thái "chờ" ở client.
+  // Báo user được mời (nhóm 1): toast + gỡ trạng thái "chờ" ở client.
   await notifyChannelInvited({
     channelId: BigInt(channelId),
     userId: BigInt(userId),
@@ -797,7 +787,7 @@ export const acceptInviteController = async (req: AuthenticatedRequest, res: Res
 
   const result = await channelServices.acceptInvite(BigInt(channelId), BigInt(user_id))
 
-  // Báo các tab/thiết bị khác của user + refresh sidebar (workspaceMember đổi).
+  // Đồng bộ các tab của user + refresh sidebar (workspaceMember đổi).
   await notifyChannelInviteAccepted({
     channelId: BigInt(channelId),
     userId: BigInt(user_id)
@@ -821,7 +811,7 @@ export const rejectInviteController = async (req: AuthenticatedRequest, res: Res
 
   const result = await channelServices.rejectInvite(BigInt(channelId), BigInt(user_id))
 
-  // Báo các tab/thiết bị khác của user + refresh sidebar.
+  // Đồng bộ các tab của user + refresh sidebar.
   await notifyChannelInviteRejected({
     channelId: BigInt(channelId),
     userId: BigInt(user_id)

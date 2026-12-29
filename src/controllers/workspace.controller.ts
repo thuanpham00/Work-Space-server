@@ -85,8 +85,7 @@ export const getWorkspaceMembersTreeController = async (req: AuthenticatedReques
 }
 
 /**
- * Đóng workspace (soft delete) - chỉ OWNER workspace (middleware đã chặn).
- * Đóng kèm toàn bộ channel active bên trong; socket `workspace_closed` ở phase sau.
+ * Đóng workspace (soft delete, chỉ OWNER) kèm toàn bộ channel active bên trong.
  */
 export const closeWorkspaceController = async (req: AuthenticatedRequest, res: Response) => {
   const { workspaceId } = req.params as WorkspaceIdParams
@@ -150,12 +149,8 @@ export const updateWorkspaceController = async (req: AuthenticatedRequest, res: 
 }
 
 /**
- * Upload ảnh đại diện workspace.
- *
- * Mẫu giống `POST /users/upload`:
- * - `uploadMiddleware()` đã parse multipart → file nằm trong `req.uploadedFiles`
- * - đọc file từ disk → đẩy lên R2 (folder `workspace/{workspaceId}`)
- * - trả về `Media` (url, key, width, height...) → client dùng `url` để set avatar
+ * Upload ảnh đại diện workspace: multipart → R2 `workspace/{workspaceId}`,
+ * trả về `Media` để client dùng `url` set avatar (giống POST /users/upload).
  */
 export const uploadWorkspaceAvatarController = async (req: AuthenticatedRequest, res: Response) => {
   const { workspaceId } = req.params as WorkspaceIdParams
@@ -175,12 +170,8 @@ export const uploadWorkspaceAvatarController = async (req: AuthenticatedRequest,
 }
 
 /**
- * Upload ảnh đại diện TRƯỚC khi có workspace (dùng cho modal tạo workspace).
- *
- * Khác `uploadWorkspaceAvatarController`:
- * - Không cần `workspaceId` (workspace chưa tồn tại) → không check quyền owner.
- * - Ảnh vào folder `workspace/pending`; client nhận `url` rồi gửi kèm trong
- *   body `POST /workspaces` (`avatar: url`).
+ * Upload avatar DRAFT trước khi tạo workspace (chưa có workspaceId):
+ * lên R2 `workspace/pending`, client gửi `url` kèm body POST /workspaces.
  */
 export const uploadWorkspaceAvatarDraftController = async (req: AuthenticatedRequest, res: Response) => {
   const imageFile = getUploadedFile(req, 'avatar')

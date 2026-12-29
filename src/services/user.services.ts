@@ -102,7 +102,6 @@ class UserService {
       return user
     })
 
-    // tạo workspace mặc định cho user mới đăng ký
     await workspaceServices.createWorkspaceForUser(newUser.id)
 
     return {

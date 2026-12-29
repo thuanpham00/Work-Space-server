@@ -15,10 +15,8 @@ import { assertNotBlocked } from '~/services/relation.services'
 export const notBlockedWithUser = (userId: bigint) => ({
   NOT: {
     OR: [
-      // đối phương (requester hoặc addressee) chặn mình
       { requester: { blocksSent: { some: { blockedId: userId } } } },
       { addressee: { blocksSent: { some: { blockedId: userId } } } },
-      // mình chặn đối phương
       { requester: { blocksReceived: { some: { blockerId: userId } } } },
       { addressee: { blocksReceived: { some: { blockerId: userId } } } }
     ]

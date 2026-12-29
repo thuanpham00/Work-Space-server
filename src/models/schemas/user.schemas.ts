@@ -69,11 +69,6 @@ export const changePasswordSchema = z
     path: ['newPassword']
   })
 
-// Schema cho việc tìm kiếm
-export const searchUserSchema = z.object({
-  q: z.string().min(1, 'Từ khóa tìm kiếm không được để trống')
-})
-
 export const addFriendSchema = z.object({
   friendId: z.string().min(1, 'ID của bạn bè không được để trống')
 })
@@ -162,12 +157,10 @@ export const updateChannelMemberRoleSchema = z.object({
 
 export type UpdateChannelMemberRoleBody = z.infer<typeof updateChannelMemberRoleSchema>
 
-// Type inference từ schema
 export type RegisterBody = z.infer<typeof registerSchema>
 export type UpdateUserBody = z.infer<typeof updateUserSchema>
 export type LoginBody = z.infer<typeof loginSchema>
 export type ChangePasswordBody = z.infer<typeof changePasswordSchema>
-export type SearchUserQuery = z.infer<typeof searchUserSchema>
 export type AddFriendBody = z.infer<typeof addFriendSchema>
 export type UpdateUserSettingsBody = z.infer<typeof updateUserSettingsSchema>
 export type InviteUserBody = z.infer<typeof inviteUserBodySchema>

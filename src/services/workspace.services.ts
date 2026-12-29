@@ -255,7 +255,6 @@ class Workspace {
       }))
   }
 
-  // có
   async getWorkspacesOfUser(userId: bigint): Promise<WorkspaceResponse[]> {
     const workspaces = await databaseServices.prisma.workspace.findMany({
       where: {
@@ -316,7 +315,6 @@ class Workspace {
     })
   }
 
-  // có
   async getWorkSpaceDetail(workspaceId: bigint, userId: bigint): Promise<WorkspaceResponse | null> {
     const workspace = await databaseServices.prisma.workspace.findFirst({
       where: {

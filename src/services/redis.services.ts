@@ -30,7 +30,6 @@ const USER_BRIEF_TTL = 600 // 10 phút - thông tin hiển thị ít thay đổi
 const NO_WORKSPACE = '__none__'
 const PERMISSION_CONTEXT_TTL = 60 // 1 phút - quyền channel thay đổi nhanh hơn metadata
 
-// ============ KẾT NỐI REDIS ============
 export const redis = new Redis(envConfig.redis_url, {
   keyPrefix: REDIS_KEY_PREFIX // mọi key tự có prefix "chat:"
 })
@@ -52,13 +51,11 @@ redis.on('error', (err) => console.error('[Redis] error:', err.message))
 export const getChannelMemberIds = async (channelId: string): Promise<number[]> => {
   const key = `channel:${channelId}:members`
 
-  // 1. Thử cache
   const cached = await redis.smembers(key)
   if (cached.length > 0) {
     return cached.map(Number) // Convert string[] → number[]
   }
 
-  // 2. Cache miss → query DB
   const members = await databaseServices.prisma.channelMember.findMany({
     where: {
       channelId: BigInt(channelId),
@@ -71,7 +68,6 @@ export const getChannelMemberIds = async (channelId: string): Promise<number[]> 
 
   const userIds = members.map((m) => m.userId)
 
-  // 3. Ghi cache (chỉ khi có members)
   if (userIds.length > 0) {
     await redis.sadd(key, ...userIds.map(String)) // Convert number → string
     await redis.expire(key, MEMBER_TTL) // Set TTL
@@ -90,14 +86,12 @@ export const getChannelMemberIds = async (channelId: string): Promise<number[]> 
 export const getChannelWorkspaceId = async (channelId: string): Promise<number | null> => {
   const key = `channel:${channelId}:workspace`
 
-  // 1. Thử cache trước
   const cached = await redis.get(key)
   if (cached !== null) {
     if (cached === NO_WORKSPACE) return null
     return Number(cached) // Convert string → number
   }
 
-  // 2. Cache miss → query DB
   const channel = await databaseServices.prisma.channel.findFirst({
     where: {
       id: BigInt(channelId),
@@ -112,7 +106,6 @@ export const getChannelWorkspaceId = async (channelId: string): Promise<number |
     return null
   }
 
-  // 3. Ghi cache với TTL (set + expire trong 1 lệnh atomic)
   await redis.set(key, channel.workspaceId.toString(), 'EX', WORKSPACE_TTL)
 
   return Number(channel.workspaceId)
@@ -121,13 +114,11 @@ export const getChannelWorkspaceId = async (channelId: string): Promise<number |
 export const getChannelType = async (channelId: string): Promise<ChannelType | null> => {
   const key = `channel:${channelId}:type`
 
-  // 1. Thử cache trước
   const cached = await redis.get(key)
   if (cached !== null) {
     return cached as ChannelType
   }
 
-  // 2. Cache miss → query DB
   const channel = await databaseServices.prisma.channel.findFirst({
     where: {
       id: BigInt(channelId),
@@ -144,13 +135,11 @@ export const getChannelType = async (channelId: string): Promise<ChannelType | n
 export const getChannelLatestMessageId = async (channelId: string): Promise<bigint | null> => {
   const key = `channel:${channelId}:latestMessage`
 
-  // 1. Thử cache
   const cached = await redis.get(key)
   if (cached !== null) {
     return BigInt(cached)
   }
 
-  // 2. Cache miss → query DB
   const message = await databaseServices.prisma.message.findFirst({
     where: {
       channelId: BigInt(channelId),
@@ -162,7 +151,6 @@ export const getChannelLatestMessageId = async (channelId: string): Promise<bigi
   })
   if (!message) return null
 
-  // 3. Ghi cache (set + expire atomic)
   await redis.set(key, message.id.toString(), 'EX', LATEST_MESSAGE_TTL)
 
   return message.id
@@ -198,13 +186,11 @@ export const invalidateChannelMembers = async (channelId: bigint | string | numb
 export const getUserBrief = async (userId: bigint) => {
   const key = `user:${userId.toString()}:brief`
 
-  // 1. Thử cache trước
   const cached = await redis.get(key)
   if (cached !== null) {
     return JSON.parse(cached) as UserBrief
   }
 
-  // 2. Cache miss → query DB
   const user = await databaseServices.prisma.user.findUnique({
     where: { id: userId },
     select: { id: true, displayName: true, fullName: true, username: true, avatar: true }
@@ -261,7 +247,6 @@ export const getChannelPermissionContext = async (
 ): Promise<ChannelPermissionContext | null> => {
   const key = `channel:${String(channelId)}:perm:${String(userId)}`
 
-  // 1. Thử cache trước
   const cached = await redis.get(key)
   if (cached !== null) {
     try {
@@ -272,7 +257,6 @@ export const getChannelPermissionContext = async (
     }
   }
 
-  // 2. Cache miss → query DB (1 lần gom cả channel + member của user)
   const channel = await databaseServices.prisma.channel.findFirst({
     where: { id: BigInt(channelId), deletedAt: null },
     select: {
@@ -310,7 +294,6 @@ export const getChannelPermissionContext = async (
         : null
   }
 
-  // 3. Ghi cache với TTL
   await redis.set(key, JSON.stringify(context), 'EX', PERMISSION_CONTEXT_TTL)
 
   return context
@@ -325,7 +308,6 @@ export const invalidateChannelPermissionContext = async (
   userId?: bigint | string | number
 ): Promise<void> => {
   if (userId !== undefined) {
-    // Xoá cache của user cụ thể
     await redis.del(`channel:${String(channelId)}:perm:${String(userId)}`)
     return
   }

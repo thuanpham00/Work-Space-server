@@ -2,7 +2,6 @@ import { MessageType } from '~/constants/enum'
 import databaseServices from '~/services/database.services'
 import { getChannelMemberIds, redis } from '~/services/redis.services'
 
-// ============ KEYS ============
 const unreadKey = (channelId: string | number) => `unread:${channelId}`
 const UNREAD_TTL = 60 * 60 * 24 * 7 // 7 ngày
 
@@ -110,13 +109,11 @@ export const getUnreadCountForUser = async (
 ): Promise<number> => {
   const key = unreadKey(channelId)
 
-  // 1. Thử Redis
   const cached = await redis.hget(key, String(userId))
   if (cached !== null) {
     return Number(cached)
   }
 
-  // 2. Redis miss → fallback tính từ DB
   const count = await databaseServices.prisma.message.count({
     where: {
       channelId: BigInt(channelId),
@@ -138,7 +135,6 @@ export const getUnreadCountForUser = async (
   return count
 }
 
-// ============ INVALIDATE ============
 /**
  * Xoá toàn bộ counter của channel (unread hash `unread:{channelId}`).
  *
@@ -316,12 +312,6 @@ export const incrementDMRequestUnread = async (userId: string | number, amount =
   pipeline.hincrby(unreadRequestKey(userId), 'count', amount)
   pipeline.expire(unreadRequestKey(userId), UNREAD_TTL)
   await pipeline.exec()
-}
-
-/** Đọc số tin chưa đọc trong request (dùng để trả về count / reset khi xử lý). */
-export const getDMRequestUnread = async (userId: string | number): Promise<number> => {
-  const raw = await redis.hget(unreadRequestKey(userId), 'count')
-  return raw === null ? 0 : Number(raw)
 }
 
 /** Reset unread request về 0 khi accept / decline / block. */

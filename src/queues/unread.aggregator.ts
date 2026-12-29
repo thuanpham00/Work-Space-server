@@ -6,7 +6,6 @@ import { envConfig, REDIS_KEY_PREFIX } from '~/utils/config'
 const FLUSH_INTERVAL = 1000 // Flush mỗi 1 giây
 const BUFFER_MAX_SIZE = 10000 // Chống tràn nếu worker chết
 
-// ============ CONNECTION ============
 // Connection riêng (không dùng singleton ioredis để tránh conflict)
 // keyPrefix: 'chat:' → key logic "unread:buffer" được lưu thật là "chat:unread:buffer"
 const connection = new IORedis(envConfig.redis_url, {

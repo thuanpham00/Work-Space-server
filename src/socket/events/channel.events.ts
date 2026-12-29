@@ -319,7 +319,6 @@ export const emitChannelLinkUpdated = async (params: {
       workspaceId: channel.workspaceId ? channel.workspaceId.toString() : null,
       action: params.action,
       code: params.code,
-      // Tạo mới → có link để copy; thu hồi → không còn link.
       url: params.action === 'created' ? `${envConfig.frontend_url}/invite/${params.code}` : null,
       expiresAt: params.expiresAt ? params.expiresAt.toISOString() : null,
       actorId: params.actorId.toString()
@@ -428,7 +427,6 @@ export const emitChannelCreated = async (params: {
       })
     ])
 
-    // Người tạo + owner(s) workspace.
     const targets = new Set<bigint>(ownerMembers.map((m) => m.userId))
     if (workspace?.ownerId) targets.add(workspace.ownerId)
     targets.add(params.creatorId)
@@ -508,7 +506,6 @@ export const notifyChannelInvited = async (params: {
   try {
     const [ctx, inviter] = await Promise.all([getChannelContext(params.channelId), getUserBrief(params.invitedById)])
 
-    // 1. Tạo notification trong DB + emit socket
     await pushNotification({
       userId: params.userId,
       type: NotificationType.CHANNEL_INVITED,
@@ -520,7 +517,6 @@ export const notifyChannelInvited = async (params: {
       metadata: { invitedById: params.invitedById.toString(), inviteToken: ctx.inviteToken }
     })
 
-    // 2. Event realtime cũ (giữ lại để client invalidate cache)
     emitToUser(params.userId, 'channel_invited', {
       ...ctx,
       type: 'invite',
@@ -576,8 +572,6 @@ export const notifyChannelInviteAccepted = async (params: { channelId: bigint; u
   try {
     const [ctx, acceptor] = await Promise.all([getChannelContext(params.channelId), getUserBrief(params.userId)])
 
-    // Xoá "Bạn được mời vào kênh..." của B — invite đã xong, giữ lại sẽ kẹt
-    // 2 dòng INVITED + ACCEPTED (rác + sai trạng thái "đang được mời").
     await notificationServices.deleteChannelInviteNotifications(params.userId, params.channelId)
 
     await pushNotification({
@@ -602,7 +596,6 @@ export const notifyChannelInviteAccepted = async (params: { channelId: bigint; u
 
     emitToUser(params.userId, 'channel_invite_resolved', resolvedPayload)
 
-    // ---- Báo cho A (toàn bộ ADMIN ACTIVE của channel, trừ chính B) ----
     const adminIds = await getChannelAdminIds(params.channelId, params.userId)
     if (adminIds.length === 0) return
 
@@ -643,7 +636,6 @@ export const notifyChannelInviteRejected = async (params: { channelId: bigint; u
   try {
     const [ctx, rejector] = await Promise.all([getChannelContext(params.channelId), getUserBrief(params.userId)])
 
-    // Xoá "Bạn được mời vào kênh..." của B — invite đã đóng (LEFT).
     await notificationServices.deleteChannelInviteNotifications(params.userId, params.channelId)
 
     const resolvedPayload = {
@@ -657,7 +649,6 @@ export const notifyChannelInviteRejected = async (params: { channelId: bigint; u
 
     emitToUser(params.userId, 'channel_invite_resolved', resolvedPayload)
 
-    // ---- Báo cho A (toàn bộ ADMIN ACTIVE của channel, trừ chính B) ----
     const adminIds = await getChannelAdminIds(params.channelId, params.userId)
     if (adminIds.length === 0) return
 
@@ -716,7 +707,6 @@ export const notifyChannelRequestSent = async (params: { channelId: bigint; user
       actorId: params.userId.toString()
     })
 
-    // ---- Báo cho A (toàn bộ ADMIN ACTIVE của channel, trừ chính B) ----
     const adminIds = await getChannelAdminIds(params.channelId, params.userId)
     if (adminIds.length === 0) return
 
@@ -777,7 +767,6 @@ export const notifyChannelRequestCancelled = async (params: { channelId: bigint;
       actorId: params.userId.toString()
     })
 
-    // ---- Gỡ ở phía A (toàn bộ ADMIN ACTIVE của channel, trừ chính B) ----
     const adminIds = await getChannelAdminIds(params.channelId, params.userId)
     if (adminIds.length === 0) return
 
@@ -819,9 +808,6 @@ export const notifyChannelJoinApproved = async (params: {
       getUserBrief(params.userId)
     ])
 
-    // Xoá "Bạn đã gửi yêu cầu..." của B — request đã xong, giữ lại sẽ khiến
-    // chuông B tồn 2 dòng SENT + APPROVED cho cùng 1 channel (rác + sai trạng
-    // thái "đang chờ" trong khi đã ACTIVE). Chỉ giữ lại dòng kết quả bên dưới.
     await notificationServices.deleteChannelRequestSentNotifications(params.userId, params.channelId)
 
     await pushNotification({
@@ -844,7 +830,6 @@ export const notifyChannelJoinApproved = async (params: {
       resolvedByName: approver.name
     })
 
-    // ---- Đồng bộ phía A: request đã xong → gỡ khỏi list duyệt của mọi admin ----
     const adminIds = await getChannelAdminIds(params.channelId)
     if (adminIds.length === 0) return
 
@@ -884,8 +869,6 @@ export const notifyChannelJoinRejected = async (params: {
       getUserBrief(params.userId)
     ])
 
-    // Xoá "Bạn đã gửi yêu cầu..." của B — request đã xong (bị từ chối), giữ
-    // lại sẽ khiến chuông B tồn 2 dòng SENT + REJECTED (rác + sai trạng thái).
     await notificationServices.deleteChannelRequestSentNotifications(params.userId, params.channelId)
 
     await pushNotification({
@@ -908,7 +891,6 @@ export const notifyChannelJoinRejected = async (params: {
       resolvedByName: rejecter.name
     })
 
-    // ---- Đồng bộ phía A: request đã xong → gỡ khỏi list duyệt của mọi admin ----
     const adminIds = await getChannelAdminIds(params.channelId)
     if (adminIds.length === 0) return
 
@@ -993,7 +975,6 @@ export const notifyChannelUpdated = async (params: {
       ? `${actor.name} đã ${params.isPrivate ? 'chuyển kênh sang riêng tư' : 'mở kênh công khai cho mọi người'}`
       : `${actor.name} đã cập nhật thông tin của ${channelLabel}`
 
-    // Workspace role của TỪNG member — 1 query duy nhất cho toàn bộ kênh.
     const memberIds = members.map((m) => m.userId)
     const workspaceMembers = ctx.workspaceId
       ? await databaseServices.prisma.workspaceMember.findMany({
@@ -1010,7 +991,6 @@ export const notifyChannelUpdated = async (params: {
       workspaceMembers.map((wm) => [wm.userId.toString(), wm.role as WorkspaceMemberRole])
     )
 
-    // 1. Notification cho TẤT CẢ member TRỪ actor
     const notifiedIds = memberIds.filter((id) => id !== params.actorId)
 
     await Promise.all(
@@ -1040,8 +1020,6 @@ export const notifyChannelUpdated = async (params: {
       })
     )
 
-    // 2. Socket `channel_updated` cho TẤT CẢ member (kể cả actor) → UI tự cập nhật
-    //    + client bắn toast khi `action` có mặt.
     for (const member of members) {
       emitToUser(member.userId, 'channel_updated', {
         id: ctx.channelId,

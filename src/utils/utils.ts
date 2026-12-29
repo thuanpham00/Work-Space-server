@@ -176,12 +176,10 @@ export async function generateUniqueInviteCode(
   prisma: PrismaClient | { channelInvite: { findUnique: (args: { where: { code: string } }) => Promise<unknown> } },
   maxRetries = 5
 ): Promise<string> {
-  // Bỏ 0/O, 1/I/l để tránh nhầm lẫn khi đọc/nhập
   const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz'
   const len = 10
 
   for (let i = 0; i < maxRetries; i++) {
-    // randomBytes đủ lớn → lấy byte, mod theo alphabet length, map sang ký tự
     const bytes = randomBytes(len)
     let code = ''
     for (let j = 0; j < len; j++) {

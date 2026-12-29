@@ -43,7 +43,6 @@ export const channelMemberValidator = async (req: AuthenticatedRequest, _res: Re
     })
   }
 
-  // Chưa là member (hoặc member nhưng status ≠ ACTIVE) → không có quyền trên channel này
   if (!context.member) {
     throw new ErrorWithStatus({
       message: 'Bạn không phải thành viên của channel này',
@@ -80,12 +79,10 @@ export const canManageMembersValidator = async (req: AuthenticatedRequest, _res:
     })
   }
 
-  // OWNER/ADMIN → mọi quyền, mọi kênh
   if (role === ChannelMemberRole.OWNER || role === ChannelMemberRole.ADMIN) {
     return next()
   }
 
-  // MEMBER → chỉ được trên kênh public
   if (!isPrivate) {
     return next()
   }
@@ -399,7 +396,6 @@ export const checkChannelUploadAccess = async (req: AuthenticatedRequest, _res: 
     })
   }
 
-  // Chỉ DM mới áp block: lấy người còn lại trong DM rồi kiểm tra 2 chiều.
   if (channel.type === ChannelType.DM) {
     const otherMember = await databaseServices.prisma.channelMember.findFirst({
       where: { channelId: channel.id, userId: { not: userId } },
