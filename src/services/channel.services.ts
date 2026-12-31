@@ -198,99 +198,83 @@ class ChannelService {
     return member?.clearedUpToMessageId ?? null
   }
 
-  async getMessagesForDM(channelId: bigint, limit: number, page: number, currentUserId: bigint) {
-    // "Xóa cuộc trò chuyện" là per-user: chỉ ẩn tin cũ với chính người xóa.
-    const clearedUpTo = await this.getClearedUpToMessageId(channelId, currentUserId)
-
-    // Điều kiện chung cho cả danh sách lẫn count → phân trang không lệch.
-    const where: Prisma.MessageWhereInput = {
-      channelId,
-      deletedAt: null,
-      ...(clearedUpTo !== null ? { id: { gt: clearedUpTo } } : {})
-    }
-
-    const [messages, total] = await Promise.all([
-      databaseServices.prisma.message.findMany({
-        where,
-        take: limit,
-        skip: (page - 1) * limit,
-        orderBy: {
-          createdAt: 'desc'
-        },
-        include: {
-          sender: {
+  /**
+   * Include chung cho mọi API trả về Message (danh sách & tìm kiếm) →
+   * client render avatar/nickname/reply/reactions giống hệt nhau.
+   */
+  private messageInclude(channelId: bigint) {
+    return {
+      sender: {
+        select: {
+          id: true,
+          username: true,
+          avatar: true,
+          fullName: true,
+          channelNicknames: {
             select: {
-              id: true,
-              username: true,
-              avatar: true,
-              fullName: true,
-              channelNicknames: {
-                select: {
-                  nickname: true
-                },
-                where: {
-                  channelId
-                }
-              }
-            }
-          },
-          attachments: true,
-          // Cờ tin nhắn đang được ghim → client vẽ icon 📌 ngay trên tin nhắn.
-          // Quan hệ 1-1 → `pinned` là object (null nếu chưa ghim), không phải mảng.
-          pinned: {
-            select: { id: true }
-          },
-          // Tin gốc để client render preview; vẫn trả về khi đã thu hồi (deletedAt != null)
-          // → client hiển thị "Tin nhắn gốc đã bị xóa" thay vì mất ngữ cảnh.
-          replyTo: {
-            select: {
-              id: true,
-              senderId: true,
-              content: true,
-              messageType: true,
-              deletedAt: true,
-              // Đính kèm của tin gốc → client render thumbnail ảnh / tên file trong reply preview.
-              attachments: {
-                select: {
-                  id: true,
-                  fileName: true,
-                  fileUrl: true,
-                  mimeType: true
-                }
-              },
-              sender: {
-                select: { id: true, fullName: true, username: true }
-              }
-            }
-          },
-          reactions: {
-            orderBy: { createdAt: 'asc' },
-            select: {
-              userId: true,
-              emoji: {
-                select: {
-                  unicode: true,
-                  shortcode: true
-                }
-              },
-              user: {
-                select: {
-                  id: true,
-                  fullName: true,
-                  username: true,
-                  avatar: true
-                }
-              }
+              nickname: true
+            },
+            where: {
+              channelId
             }
           }
         }
-      }),
-      databaseServices.prisma.message.count({
-        where
-      })
-    ])
+      },
+      attachments: true,
+      // Cờ tin nhắn đang được ghim → client vẽ icon 📌 ngay trên tin nhắn.
+      // Quan hệ 1-1 → `pinned` là object (null nếu chưa ghim), không phải mảng.
+      pinned: {
+        select: { id: true }
+      },
+      // Tin gốc để client render preview; vẫn trả về khi đã thu hồi (deletedAt != null)
+      // → client hiển thị "Tin nhắn gốc đã bị xóa" thay vì mất ngữ cảnh.
+      replyTo: {
+        select: {
+          id: true,
+          senderId: true,
+          content: true,
+          messageType: true,
+          deletedAt: true,
+          // Đính kèm của tin gốc → client render thumbnail ảnh / tên file trong reply preview.
+          attachments: {
+            select: {
+              id: true,
+              fileName: true,
+              fileUrl: true,
+              mimeType: true
+            }
+          },
+          sender: {
+            select: { id: true, fullName: true, username: true }
+          }
+        }
+      },
+      reactions: {
+        orderBy: { createdAt: 'asc' as const },
+        select: {
+          userId: true,
+          emoji: {
+            select: {
+              unicode: true,
+              shortcode: true
+            }
+          },
+          user: {
+            select: {
+              id: true,
+              fullName: true,
+              username: true,
+              avatar: true
+            }
+          }
+        }
+      }
+    }
+  }
 
-    const messagesWithNicknames = messages.map((message) => {
+  /** Chuẩn hoá row Prisma → Message response (BigInt → string, gộp reactions, ẩn pinned nội bộ). */
+  private mapMessageRows(messages: any[], currentUserId: bigint, clearedUpTo: bigint | null) {
+    return messages.map((message) => {
       const sender = message.sender
       const nickname = sender.channelNicknames[0]?.nickname
       const replyTo = message.replyTo
@@ -311,7 +295,7 @@ class ChannelService {
                 content: replyTo.content,
                 messageType: replyTo.messageType,
                 deletedAt: replyTo.deletedAt?.toISOString() ?? null,
-                attachments: replyTo.attachments.map((attachment) => ({
+                attachments: replyTo.attachments.map((attachment: any) => ({
                   id: attachment.id.toString(),
                   fileName: attachment.fileName,
                   fileUrl: attachment.fileUrl,
@@ -327,10 +311,64 @@ class ChannelService {
         }
       }
     })
+  }
+
+  async getMessagesForDM(channelId: bigint, limit: number, page: number, currentUserId: bigint) {
+    // "Xóa cuộc trò chuyện" là per-user: chỉ ẩn tin cũ với chính người xóa.
+    const clearedUpTo = await this.getClearedUpToMessageId(channelId, currentUserId)
+
+    // Điều kiện chung cho cả danh sách lẫn count → phân trang không lệch.
+    const where: Prisma.MessageWhereInput = {
+      channelId,
+      deletedAt: null,
+      ...(clearedUpTo !== null ? { id: { gt: clearedUpTo } } : {})
+    }
+
+    const [messages, total] = await Promise.all([
+      databaseServices.prisma.message.findMany({
+        where,
+        take: limit,
+        skip: (page - 1) * limit,
+        orderBy: {
+          createdAt: 'desc'
+        },
+        include: this.messageInclude(channelId)
+      }),
+      databaseServices.prisma.message.count({
+        where
+      })
+    ])
 
     return {
-      messages: messagesWithNicknames,
+      messages: this.mapMessageRows(messages, currentUserId, clearedUpTo),
       total
+    }
+  }
+
+  /**
+   * Tìm TẤT CẢ tin nhắn theo nội dung trong 1 channel (không phân trang).
+   * Tôn trọng cùng điều kiện với getMessagesForDM: ẩn tin đã thu hồi & tin trước mốc
+   * "xóa cuộc trò chuyện" của riêng người gọi.
+   */
+  async searchMessages(channelId: bigint, search: string, currentUserId: bigint) {
+    const clearedUpTo = await this.getClearedUpToMessageId(channelId, currentUserId)
+
+    const where: Prisma.MessageWhereInput = {
+      channelId,
+      deletedAt: null,
+      content: { contains: search, mode: 'insensitive' },
+      ...(clearedUpTo !== null ? { id: { gt: clearedUpTo } } : {})
+    }
+
+    const messages = await databaseServices.prisma.message.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      include: this.messageInclude(channelId)
+    })
+
+    return {
+      messages: this.mapMessageRows(messages, currentUserId, clearedUpTo),
+      total: messages.length
     }
   }
 

@@ -18,3 +18,10 @@ export const querySearch = queryBase.extend({
 })
 
 export type QuerySearch = z.infer<typeof querySearch>
+
+/** Tìm tin nhắn trong 1 channel: bắt buộc `search`, trả về toàn bộ kết quả (không phân trang). */
+export const searchMessageQuery = z.object({
+  search: z.string().trim().min(1, 'Từ khóa tìm kiếm không được để trống').max(100, 'Từ khóa tìm kiếm tối đa 100 ký tự')
+})
+
+export type SearchMessageQuery = z.infer<typeof searchMessageQuery>

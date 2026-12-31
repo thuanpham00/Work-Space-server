@@ -36,6 +36,7 @@ import {
   requestJoinChannelController,
   revokeInviteController,
   revokeInviteLinkController,
+  searchChannelMessagesController,
   unpinMessageController,
   updateChannelController,
   updateChannelMemberRoleController,
@@ -45,7 +46,7 @@ import {
 } from '~/controllers/channel.controller'
 import { accessTokenValidator } from '~/middlewares/auth.middlewares'
 import { asyncHandler, validate, validateParams, validateQuery } from '~/middlewares/errorHandler.middlewares'
-import { queryAttachment, queryBase, querySearch } from '~/models/schemas/query.schema'
+import { queryAttachment, queryBase, querySearch, searchMessageQuery } from '~/models/schemas/query.schema'
 import {
   channelIdAndCodeParamSchema,
   channelIdAndMessageIdParamSchema,
@@ -126,6 +127,16 @@ router.get(
   validateParams(channelIdSchema),
   checkChannelExistAndUserIsMember,
   asyncHandler(getChannelDetailController)
+)
+
+// tìm tin nhắn trong channel theo nội dung (phải đặt trước /:channelId/messages để không bị nuốt path)
+router.get(
+  '/:channelId/messages/search',
+  accessTokenValidator,
+  validateParams(channelIdSchema),
+  validateQuery(searchMessageQuery),
+  checkChannelExistAndUserIsMember,
+  asyncHandler(searchChannelMessagesController)
 )
 
 // lấy tin nhắn của phòng chat dựa trên channelId

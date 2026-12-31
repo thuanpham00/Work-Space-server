@@ -16,7 +16,7 @@ import {
 import { Message, ReactionGroup } from '~/models/responses/message.response'
 import { ApiResponse, TokenPayload } from '~/models/responses/user.responses'
 import { CreateChannelBody, UpdateChannelBody } from '~/models/schemas/channel.schema'
-import { QueryAttachment, QueryBase, QuerySearch } from '~/models/schemas/query.schema'
+import { QueryAttachment, QueryBase, QuerySearch, SearchMessageQuery } from '~/models/schemas/query.schema'
 import channelServices, { findExistingDMWithMessage, getForwardTargets } from '~/services/channel.services'
 import { dmRequestService } from '~/services/dmRequest.services'
 import fs from 'fs'
@@ -322,6 +322,24 @@ export const getChannelMessagesController = async (req: AuthenticatedRequest, re
       total_page: Math.ceil(total / Number(limit)),
       limit: Number(limit),
       page: Number(page)
+    }
+  }
+
+  res.json(response)
+}
+
+export const searchChannelMessagesController = async (req: AuthenticatedRequest, res: Response) => {
+  const { channelId } = req.params as ChannelIdParams
+  const { search } = req.query as SearchMessageQuery
+  const { user_id: userId } = req.decode_authorization as TokenPayload
+
+  const { messages, total } = await channelServices.searchMessages(BigInt(channelId), search, BigInt(userId))
+
+  const response: ApiResponse<{ messages: Message[]; total: number }> = {
+    message: 'Tìm kiếm tin nhắn thành công',
+    data: {
+      messages: messages as any,
+      total
     }
   }
 

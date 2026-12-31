@@ -12,8 +12,7 @@ import {
   isDmBlocked,
   isMemberChannel,
   markReadToMessage,
-  Socket_Room,
-  upsertChannelReadState
+  Socket_Room
 } from '~/socket/utils'
 import { initRedisAdapter } from '~/socket/redis.adapter'
 import { setUserOffline, setUserOnline } from '~/services/presence.services'
@@ -79,71 +78,81 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
     const userId = Number(user_id)
     // Channel đang mở trên socket này (chỉ join 1 channel tại 1 thời điểm)
     let activeChannelId: string | null = null
-
-    // next() trong middleware socket khác next() trong middleware http // lỗi ở đây nó bắn về socket.on('error')
-    socket.use(async (_, next) => {
-      const { access_token, refresh_token } = socket.handshake.auth
-      if (!access_token) return next(new Error('Unauthorized'))
-
-      const tokenStatus = await checkAccessToken(access_token)
-      if (tokenStatus === 'valid') {
-        return next()
-      }
-
-      if (tokenStatus === 'invalid' || !refresh_token) {
-        return next(new Error('Unauthorized'))
-      }
-
-      const refreshed = await handleRefreshToken(refresh_token, socket)
-
-      return refreshed.ok ? next() : next(new Error('Unauthorized'))
-    })
-
-    socket.on('error', (error) => {
-      if (error.message === 'Unauthorized') {
-        socket.disconnect()
-      }
-    })
-
-    socket.join(Socket_Room.user(String(userId)))
+    // Mốc đọc THỰC TẾ mà socket này đã xác nhận qua `mark_read` (theo channel).
+    // Khác với `latestMessageId`: rời/join lại không được phép ép mốc đọc lên
+    // tin cuối khi tab khác của cùng user còn chưa xem tới tin đó.
+    const lastReadByChannel = new Map<string, string>()
+    // Serialize join/leave/mark_read: các handler này có await DB/Redis, nếu chạy
+    // xen kẽ khi chuyển kênh nhanh sẽ rơi vào 2 room / chốt nhầm mốc đọc.
+    let roomTransition: Promise<void> = Promise.resolve()
+    const enqueueRoomTransition = (task: () => Promise<void>): Promise<void> => {
+      const next = roomTransition.then(task, task)
+      roomTransition = next.catch(() => undefined)
+      return next
+    }
 
     const emitChannelRead = (channelId: string, messageId?: string | null) => {
       io?.to(Socket_Room.user(String(userId))).emit('channel_read', { channelId, messageId: messageId ?? null })
+    }
+
+    /**
+     * Chốt mốc đọc khi rời room: chỉ lưu mốc mà CHÍNH socket này đã đọc
+     * (`mark_read`), không ép lên `latestMessageId`.
+     * - Nếu chưa từng `mark_read` trên socket này → giữ nguyên mốc DB hiện tại,
+     *   KHÔNG ghi đè, KHÔNG emit `channel_read` (tránh reset oan tab khác).
+     * - Nếu đã có mốc → chỉ upsert khi mốc đó newer hơn mốc DB
+     *   (`markReadToMessage` đã có guard không lùi + tính lại count từ DB).
+     */
+    const commitObservedRead = async (channelId: string): Promise<void> => {
+      const observed = lastReadByChannel.get(channelId)
+      if (!observed) return
+      const isLatest = await markReadToMessage(userId, Number(channelId), Number(observed))
+      if (isLatest) emitChannelRead(channelId, observed)
+    }
+
+    /**
+     * Chuyển socket tới đúng 1 channel room.
+     * - Join trùng channel hiện tại → bỏ qua hoàn toàn (không đụng mốc đọc).
+     * - Đổi channel → rời room cũ + chốt mốc đọc đã quan sát, rồi join room mới.
+     */
+    const switchActiveChannel = async (channelId: string): Promise<void> => {
+      if (activeChannelId === channelId) return
+
+      if (activeChannelId) {
+        const oldChannelId = activeChannelId
+        activeChannelId = null
+        socket.leave(Socket_Room.channel(oldChannelId))
+        await commitObservedRead(oldChannelId)
+      }
+
+      activeChannelId = channelId
+      socket.join(Socket_Room.channel(channelId))
     }
 
     socket.on('heartbeat', async () => {
       await setUserOnline(userId, socket.id)
     })
 
-    socket.on('join_channel', async (channel_id) => {
+    socket.on('join_channel', (channel_id) => {
       const channelId = channel_id.toString()
-      const isMember = await isMemberChannel(userId, Number(channelId))
-      if (!isMember) return
+      void enqueueRoomTransition(async () => {
+        if (activeChannelId === channelId) return
+        const isMember = await isMemberChannel(userId, Number(channelId))
+        if (!isMember) return
 
-      if (activeChannelId && activeChannelId !== channelId) {
-        socket.leave(Socket_Room.channel(activeChannelId))
-        const readId = await upsertChannelReadState(userId, Number(activeChannelId))
-        emitChannelRead(activeChannelId, readId)
-      }
-
-      const readId = await upsertChannelReadState(userId, Number(channelId))
-
-      socket.join(Socket_Room.channel(channelId))
-      activeChannelId = channelId
-
-      emitChannelRead(channelId, readId)
+        await switchActiveChannel(channelId)
+      })
     })
 
-    socket.on('leave_channel', async (channel_id) => {
+    socket.on('leave_channel', (channel_id) => {
       const channelId = channel_id.toString()
-
-      if (activeChannelId === channelId) {
-        activeChannelId = null
-        const readId = await upsertChannelReadState(userId, Number(channelId))
-        emitChannelRead(channelId, readId)
-      }
-
-      socket.leave(Socket_Room.channel(channelId))
+      void enqueueRoomTransition(async () => {
+        if (activeChannelId === channelId) {
+          activeChannelId = null
+          await commitObservedRead(channelId)
+        }
+        socket.leave(Socket_Room.channel(channelId))
+      })
     })
 
     socket.on('send_message', async (data, ack?: (res: unknown) => void) => {
@@ -155,14 +164,18 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
           const targetId = BigInt(data.target_user_id)
           await assertNotBlocked(senderId, targetId)
           const channelId = await getOrCreateDM(senderId, targetId)
-          await socket.join(Socket_Room.channel(channelId.toString()))
+          const channelIdStr = channelId.toString()
+          // Đồng bộ room + activeChannelId với ACK `channelId` trả về cho client
+          // (client không emit `join_channel` riêng cho DM tạo mới), để handler
+          // `mark_read` bên dưới không bị chặn bởi activeChannelId cũ / null.
+          await enqueueRoomTransition(() => switchActiveChannel(channelIdStr))
           const res = await handleSendMessage(io as Server, {
             userId,
             user_id,
-            data: { ...data, channel_id: channelId.toString() }
+            data: { ...data, channel_id: channelIdStr }
           })
           if (!res) return ack?.({ ok: false })
-          return ack?.({ ok: true, message: res, channelId: channelId.toString() })
+          return ack?.({ ok: true, message: res, channelId: channelIdStr })
         } catch {
           return ack?.({ ok: false })
         }
@@ -188,22 +201,30 @@ export const initialSocket = async (httpSocket: ServerHttp) => {
       await handleSendGif(io as Server, { userId, user_id, data })
     })
 
-    socket.on('mark_read', async (data) => {
+    socket.on('mark_read', (data) => {
       const channelId = data?.channel_id?.toString()
       const messageId = Number(data?.message_id)
       if (!channelId || !Number.isFinite(messageId) || messageId <= 0) return
 
-      // Chỉ chấp nhận khi user đang mở đúng channel này trên socket này.
-      if (activeChannelId !== channelId) return
+      void enqueueRoomTransition(async () => {
+        // Chỉ chấp nhận khi user đang mở đúng channel này trên socket này.
+        if (activeChannelId !== channelId) return
 
-      const isMember = await isMemberChannel(userId, Number(channelId))
-      if (!isMember) return
+        const isMember = await isMemberChannel(userId, Number(channelId))
+        if (!isMember) return
 
-      const isLatest = await markReadToMessage(userId, Number(channelId), messageId)
-      if (isLatest) {
-        // Đồng bộ các tab/thiết bị khác của cùng user.
-        emitChannelRead(channelId, String(messageId))
-      }
+        // Lưu mốc thực tế để `leave_channel` / đổi kênh không ép lên tin cuối.
+        const prev = lastReadByChannel.get(channelId)
+        if (!prev || BigInt(messageId) > BigInt(prev)) {
+          lastReadByChannel.set(channelId, String(messageId))
+        }
+
+        const isLatest = await markReadToMessage(userId, Number(channelId), messageId)
+        if (isLatest) {
+          // Đồng bộ các tab/thiết bị khác của cùng user.
+          emitChannelRead(channelId, String(messageId))
+        }
+      })
     })
 
     // sự kiện mặc định của socket server - nếu ngắt kết nối (client ngắt, đóng tab) -> nó chạy
